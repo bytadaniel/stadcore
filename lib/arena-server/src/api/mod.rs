@@ -39,7 +39,11 @@ pub fn create_api_router(engine: GameEngine, api_config: ApiConfig) -> Router {
 
     let mut protected_player_routes = Router::new()
         .route("/api/v1/lobby/join", post(handlers::post_lobby_join))
-        .route("/api/v1/move", post(handlers::post_move));
+        .route("/api/v1/move", post(handlers::post_move))
+        .route("/api/move", post(handlers::post_snake3d_move))
+        .route("/api/rounds", get(handlers::get_snake3d_rounds))
+        .route("/api/logs", get(handlers::get_snake3d_logs))
+        .route("/stats", get(handlers::get_snake3d_stats));
 
     if let Some(custom_path) = api_config.custom_move_path.as_deref() {
         let normalized = if custom_path.starts_with('/') {

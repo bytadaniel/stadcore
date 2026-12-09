@@ -1,16 +1,27 @@
-use arena_visualizer::renderer::{Camera2D, render_no_signal, render_world_snapshot};
+use arena_visualizer::adapters::WorldAdapterRegistry;
+use arena_visualizer::renderer::{Camera2D, render_no_signal};
 use arena_visualizer::source::{
-    HostKind, HostProfile, HttpPollSource, SampleFileSource, SnapshotEnvelope, SourceStatus,
-    StateSource, WebSocketSource,
+    HostKind, HostProfile, HttpPollSource, JsonlAppendWriter, RemoteSourceMode, SampleFileSource,
+    SampleTailSource, SnapshotEnvelope, SourceStatus, StateSource, WebSocketSource,
 };
 use arena_visualizer::timeline::{TimeMode, TimelineBuffer};
 use eframe::egui;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Copy)]
+enum FsPickTarget {
+    SampleFile(usize),
+    RecordDir(usize),
+}
+
+type PendingFsPick = Arc<Mutex<Option<(FsPickTarget, Option<String>)>>>;
 
 enum ActiveSource {
     LiveWs(WebSocketSource),
     HttpPoll(HttpPollSource),
+    Tail(SampleTailSource),
     Sample(SampleFileSource),
 }
 
@@ -19,6 +30,7 @@ impl ActiveSource {
         match self {
             ActiveSource::LiveWs(ws) => ws.poll_snapshot(),
             ActiveSource::HttpPoll(http) => http.poll_snapshot(),
+            ActiveSource::Tail(tail) => tail.poll_snapshot(),
             ActiveSource::Sample(sample) => sample.poll_snapshot(),
         }
     }
@@ -27,12 +39,14 @@ impl ActiveSource {
         match self {
             ActiveSource::LiveWs(ws) => ws.status(),
             ActiveSource::HttpPoll(http) => http.status(),
+            ActiveSource::Tail(tail) => tail.status(),
             ActiveSource::Sample(sample) => sample.status(),
         }
     }
 }
 
 struct MissionControlApp {
+    registry: Arc<WorldAdapterRegistry>,
     profiles: [HostProfile; 4],
     active_host_idx: usize,
     source: ActiveSource,
@@ -44,6 +58,9 @@ struct MissionControlApp {
     is_fullscreen: bool,
     local_rest_url: String,
     save_message: Option<String>,
+    http_recorder: Option<JsonlAppendWriter>,
+    pending_fs_pick: PendingFsPick,
+    fs_picker_busy: bool,
 }
 
 impl MissionControlApp {
@@ -57,6 +74,7 @@ impl MissionControlApp {
         }
 
         Self {
+            registry: Arc::new(WorldAdapterRegistry::with_defaults()),
             profiles,
             active_host_idx,
             source,
@@ -68,6 +86,9 @@ impl MissionControlApp {
             is_fullscreen: false,
             local_rest_url: "http://127.0.0.1:8080".to_string(),
             save_message: None,
+            http_recorder: None,
+            pending_fs_pick: Arc::new(Mutex::new(None)),
+            fs_picker_busy: false,
         }
     }
 
@@ -77,25 +98,56 @@ impl MissionControlApp {
         self.timeline.set_mode(TimeMode::Live);
         self.camera_initialized_for_game = None;
         self.save_message = None;
+        self.http_recorder = None;
 
-        let fallback_game = if self.selected_world == "auto" {
+        let world_filter = self.effective_world_filter().to_string();
+        let fallback_game = if world_filter == "auto" {
             "datsescape"
         } else {
-            self.selected_world.as_str()
+            world_filter.as_str()
         };
+        let poll_spec = self.registry.http_poll_spec_for(&world_filter);
+
+        if matches!(profile.kind, HostKind::TestHttp | HostKind::ProdHttp)
+            && profile.source_mode == RemoteSourceMode::Http
+            && profile.record_to_jsonl
+        {
+            let dir = if profile.record_dir.trim().is_empty() {
+                "samples/recordings"
+            } else {
+                profile.record_dir.trim()
+            };
+            let writer = JsonlAppendWriter::prepare(
+                Path::new(dir),
+                &profile.record_filename,
+                profile.kind.label(),
+                profile.poll_ms,
+            );
+            self.save_message = Some("Live запись JSONL: ожидание первого тика...".to_string());
+            self.http_recorder = Some(writer);
+        }
 
         self.source = match profile.kind {
             HostKind::LocalWs => {
                 ActiveSource::LiveWs(WebSocketSource::connect(profile.url.clone()))
             }
-            HostKind::TestHttp | HostKind::ProdHttp => {
-                ActiveSource::HttpPoll(HttpPollSource::connect(
-                    profile.url.clone(),
-                    profile.token.clone(),
-                    profile.poll_ms,
+            HostKind::TestHttp | HostKind::ProdHttp => match profile.source_mode {
+                RemoteSourceMode::Http => {
+                    ActiveSource::HttpPoll(HttpPollSource::connect_with_spec(
+                        profile.url.clone(),
+                        profile.token.clone(),
+                        profile.poll_ms,
+                        fallback_game,
+                        poll_spec,
+                        Arc::clone(&self.registry),
+                    ))
+                }
+                RemoteSourceMode::JsonlTail => ActiveSource::Tail(SampleTailSource::connect(
+                    profile.sample_path.clone(),
                     fallback_game,
-                ))
-            }
+                    Arc::clone(&self.registry),
+                )),
+            },
             HostKind::SampleFile => {
                 match SampleFileSource::from_file(PathBuf::from(&profile.sample_path).as_path()) {
                     Ok(s) => {
@@ -119,20 +171,21 @@ impl MissionControlApp {
             return;
         }
         self.camera_initialized_for_game = Some(snap.game.clone());
-        match snap.game.as_str() {
-            "grid-demo" => {
-                let w = snap.world_state["width"].as_f64().unwrap_or(16.0) as f32;
-                let h = snap.world_state["height"].as_f64().unwrap_or(16.0) as f32;
-                self.camera.center = egui::Vec2::new(w * 0.5, h * 0.5);
-                self.camera.zoom = 28.0;
+        if let Some((center, zoom)) = self.registry.initial_camera(snap) {
+            self.camera.center = center;
+            self.camera.zoom = zoom;
+        }
+    }
+
+    fn apply_world_http_defaults(&mut self, world_id: &str) {
+        if let Some(adapter) = self.registry.find(world_id) {
+            let spec = adapter.http_poll_spec();
+            for profile in &mut self.profiles {
+                if matches!(profile.kind, HostKind::TestHttp | HostKind::ProdHttp) {
+                    profile.url = spec.default_url.to_string();
+                    profile.poll_ms = spec.default_poll_ms;
+                }
             }
-            "datsmagic-lite" => {
-                let w = snap.world_state["width"].as_f64().unwrap_or(1000.0) as f32;
-                let h = snap.world_state["height"].as_f64().unwrap_or(1000.0) as f32;
-                self.camera.center = egui::Vec2::new(w * 0.5, h * 0.5);
-                self.camera.zoom = 0.65;
-            }
-            _ => {}
         }
     }
 
@@ -147,6 +200,27 @@ impl MissionControlApp {
 
 impl eframe::App for MissionControlApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let picked_result = self.pending_fs_pick.lock().expect("fs pick lock").take();
+        if let Some((target, picked_opt)) = picked_result {
+            self.fs_picker_busy = false;
+            if let Some(picked) = picked_opt {
+                match target {
+                    FsPickTarget::SampleFile(idx) => {
+                        self.profiles[idx].sample_path = picked;
+                        if idx == self.active_host_idx {
+                            self.reconnect_active_host();
+                        }
+                    }
+                    FsPickTarget::RecordDir(idx) => {
+                        self.profiles[idx].record_dir = picked;
+                        if idx == self.active_host_idx {
+                            self.reconnect_active_host();
+                        }
+                    }
+                }
+            }
+        }
+
         if ui.input(|i| i.key_pressed(egui::Key::F11)) {
             self.is_fullscreen = !self.is_fullscreen;
             ui.ctx()
@@ -171,13 +245,28 @@ impl eframe::App for MissionControlApp {
             }
         } else if let Some(snap) = self.source.poll_snapshot() {
             self.adjust_camera_for_game(&snap);
-            self.timeline.push(snap);
+            if self.timeline.push(snap.clone())
+                && let Some(rec) = &mut self.http_recorder
+            {
+                let was_unopened = rec.path().is_none();
+                match rec.write_tick(&snap) {
+                    Ok(()) if was_unopened => {
+                        if let Some(p) = rec.path() {
+                            self.save_message = Some(format!("Live запись -> {}", p.display()));
+                        }
+                    }
+                    Ok(()) => {}
+                    Err(err) => {
+                        self.save_message = Some(format!("Ошибка записи JSONL: {err}"));
+                    }
+                }
+            }
         }
 
         // Верхняя панель Mission Control
         egui::Panel::top("mission_control_hud").show(ui, |ui| {
-            // Строка 1: Хост, URL/Токен, Мир, Fullscreen
-            ui.horizontal_wrapped(|ui| {
+            // Строка 1: Выбор среды (Host), мира и Fullscreen
+            ui.horizontal(|ui| {
                 ui.strong("Хост:");
                 for idx in 0..self.profiles.len() {
                     let label = self.profiles[idx].kind.label();
@@ -190,58 +279,17 @@ impl eframe::App for MissionControlApp {
                     }
                 }
 
-                let profile = &mut self.profiles[self.active_host_idx];
-                match profile.kind {
-                    HostKind::LocalWs => {
-                        ui.label("WS:");
-                        ui.add(egui::TextEdit::singleline(&mut profile.url).desired_width(240.0));
-                    }
-                    HostKind::TestHttp | HostKind::ProdHttp => {
-                        ui.label("URL:");
-                        ui.add(egui::TextEdit::singleline(&mut profile.url).desired_width(220.0));
-                        ui.label("Token:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut profile.token)
-                                .password(true)
-                                .desired_width(110.0),
-                        );
-                        ui.label("Poll(ms):");
-                        ui.add(egui::DragValue::new(&mut profile.poll_ms).range(50..=10_000));
-                    }
-                    HostKind::SampleFile => {
-                        ui.label("Файл:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut profile.sample_path)
-                                .desired_width(260.0),
-                        );
-                    }
-                }
-
-                if ui.button("Подключить").clicked() {
-                    self.reconnect_active_host();
-                }
-
                 ui.separator();
                 ui.strong("Мир:");
+                let prev_world = self.selected_world.clone();
+                let adapter_ids = self.registry.ids();
                 egui::ComboBox::from_id_salt("world_selector")
                     .selected_text(self.effective_world_filter())
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.selected_world, "auto".to_string(), "auto");
-                        ui.selectable_value(
-                            &mut self.selected_world,
-                            "datsmagic-lite".to_string(),
-                            "datsmagic-lite",
-                        );
-                        ui.selectable_value(
-                            &mut self.selected_world,
-                            "grid-demo".to_string(),
-                            "grid-demo",
-                        );
-                        ui.selectable_value(
-                            &mut self.selected_world,
-                            "datsescape".to_string(),
-                            "datsescape",
-                        );
+                        for id in &adapter_ids {
+                            ui.selectable_value(&mut self.selected_world, (*id).to_string(), *id);
+                        }
                         ui.selectable_value(&mut self.selected_world, "echo".to_string(), "echo");
                         ui.selectable_value(
                             &mut self.selected_world,
@@ -249,6 +297,9 @@ impl eframe::App for MissionControlApp {
                             "custom...",
                         );
                     });
+                if self.selected_world != prev_world {
+                    self.apply_world_http_defaults(&self.selected_world.clone());
+                }
                 if self.selected_world == "custom" {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.custom_world)
@@ -269,6 +320,120 @@ impl eframe::App for MissionControlApp {
                         .send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
                 }
             });
+
+            // Строка 2: Контекстные настройки подключения для выбранного хоста и source
+            let mut trigger_reconnect = false;
+            let mut pick_request: Option<FsPickTarget> = None;
+            let active_idx = self.active_host_idx;
+            let fs_busy = self.fs_picker_busy;
+            ui.horizontal(|ui| {
+                let profile = &mut self.profiles[active_idx];
+                match profile.kind {
+                    HostKind::LocalWs => {
+                        ui.strong("WS:");
+                        ui.add(egui::TextEdit::singleline(&mut profile.url).desired_width(300.0));
+                    }
+                    HostKind::TestHttp | HostKind::ProdHttp => {
+                        ui.strong("Source:");
+                        for mode in [RemoteSourceMode::Http, RemoteSourceMode::JsonlTail] {
+                            if ui
+                                .selectable_label(profile.source_mode == mode, mode.label())
+                                .clicked()
+                                && profile.source_mode != mode
+                            {
+                                profile.source_mode = mode;
+                                trigger_reconnect = true;
+                            }
+                        }
+
+                        ui.separator();
+                        match profile.source_mode {
+                            RemoteSourceMode::Http => {
+                                ui.label("URL:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut profile.url)
+                                        .desired_width(220.0),
+                                );
+                                ui.label("Token:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut profile.token)
+                                        .password(true)
+                                        .desired_width(110.0),
+                                );
+                                ui.label("Poll(ms):");
+                                ui.add(
+                                    egui::DragValue::new(&mut profile.poll_ms).range(50..=10_000),
+                                );
+                                ui.separator();
+                                if ui
+                                    .checkbox(&mut profile.record_to_jsonl, "Запись в JSONL")
+                                    .changed()
+                                {
+                                    trigger_reconnect = true;
+                                }
+                                if profile.record_to_jsonl {
+                                    ui.label("Папка:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut profile.record_dir)
+                                            .desired_width(150.0),
+                                    );
+                                    if ui
+                                        .add_enabled(!fs_busy, egui::Button::new("Обзор..."))
+                                        .clicked()
+                                    {
+                                        pick_request = Some(FsPickTarget::RecordDir(active_idx));
+                                    }
+                                    ui.label("Имя:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut profile.record_filename)
+                                            .hint_text("auto из API (game_seed)")
+                                            .desired_width(155.0),
+                                    );
+                                }
+                            }
+                            RemoteSourceMode::JsonlTail => {
+                                ui.label("Файл (live tail):");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut profile.sample_path)
+                                        .desired_width(280.0),
+                                );
+                                render_jsonl_picker(ui, &mut profile.sample_path);
+                                if ui
+                                    .add_enabled(!fs_busy, egui::Button::new("Обзор..."))
+                                    .clicked()
+                                {
+                                    pick_request = Some(FsPickTarget::SampleFile(active_idx));
+                                }
+                            }
+                        }
+                    }
+                    HostKind::SampleFile => {
+                        ui.strong("Файл (static):");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut profile.sample_path)
+                                .desired_width(300.0),
+                        );
+                        render_jsonl_picker(ui, &mut profile.sample_path);
+                        if ui
+                            .add_enabled(!fs_busy, egui::Button::new("Обзор..."))
+                            .clicked()
+                        {
+                            pick_request = Some(FsPickTarget::SampleFile(active_idx));
+                        }
+                    }
+                }
+
+                if ui.button("Подключить").clicked() {
+                    trigger_reconnect = true;
+                }
+            });
+            if let Some(target) = pick_request {
+                self.fs_picker_busy = true;
+                spawn_fs_picker(target, Arc::clone(&self.pending_fs_pick));
+            }
+            if trigger_reconnect {
+                self.reconnect_active_host();
+            }
 
             ui.separator();
 
@@ -409,16 +574,25 @@ impl eframe::App for MissionControlApp {
         // Центральная сцена: мир или честный NO SIGNAL
         egui::CentralPanel::default().show(ui, |ui| {
             let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::drag());
-            self.camera.handle_input(ui, &response);
+            let host_label = self.profiles[self.active_host_idx].kind.label();
+            let world_filter = self.effective_world_filter().to_string();
+            let current_snap = self.timeline.current().cloned();
+
+            let own_nav = current_snap.as_ref().is_some_and(|snap| {
+                (world_filter == "auto" || snap.game == world_filter)
+                    && self.registry.handles_navigation(&snap.game)
+            });
+            if !own_nav {
+                self.camera.handle_input(ui, &response);
+            }
+
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(16, 20, 28));
 
-            let host_label = self.profiles[self.active_host_idx].kind.label();
-            let world_filter = self.effective_world_filter().to_string();
-
-            match self.timeline.current().cloned() {
+            match current_snap {
                 Some(snap) if world_filter == "auto" || snap.game == world_filter => {
-                    render_world_snapshot(ui, &painter, rect, &self.camera, &snap);
+                    self.registry
+                        .render(ui, &painter, rect, &self.camera, &snap);
                 }
                 Some(snap) => {
                     let reason = format!(
@@ -442,6 +616,68 @@ impl eframe::App for MissionControlApp {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(33));
     }
+}
+
+fn spawn_fs_picker(target: FsPickTarget, slot: PendingFsPick) {
+    std::thread::spawn(move || {
+        let picked = run_native_fs_dialog(target);
+        *slot.lock().expect("fs pick lock") = Some((target, picked));
+    });
+}
+
+fn run_native_fs_dialog(target: FsPickTarget) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = match target {
+            FsPickTarget::SampleFile(_) => {
+                r#"POSIX path of (choose file with prompt "Выберите JSONL-файл")"#
+            }
+            FsPickTarget::RecordDir(_) => {
+                r#"POSIX path of (choose folder with prompt "Выберите папку для записи JSONL")"#
+            }
+        };
+        let out = std::process::Command::new("osascript")
+            .args(["-e", script])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.is_empty() { None } else { Some(s) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = target;
+        None
+    }
+}
+
+fn render_jsonl_picker(ui: &mut egui::Ui, target_path: &mut String) {
+    let mut found = Vec::new();
+    for dir in ["samples/recordings", "tmp"] {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().is_some_and(|e| e == "jsonl") {
+                    found.push(p.display().to_string());
+                }
+            }
+        }
+    }
+    found.sort();
+    egui::ComboBox::from_id_salt("jsonl_file_picker")
+        .selected_text("Выбрать...")
+        .width(105.0)
+        .show_ui(ui, |ui| {
+            if found.is_empty() {
+                ui.label("Нет .jsonl в samples/recordings и tmp/");
+            } else {
+                for f in found {
+                    ui.selectable_value(target_path, f.clone(), f);
+                }
+            }
+        });
 }
 
 fn parse_cli() -> Result<(Option<PathBuf>, String), String> {
@@ -493,33 +729,49 @@ fn main() -> eframe::Result<()> {
     let profiles = [
         HostProfile {
             kind: HostKind::LocalWs,
+            source_mode: RemoteSourceMode::Http,
             url: ws_url.clone(),
             token: String::new(),
             poll_ms: 200,
             sample_path: String::new(),
+            record_to_jsonl: false,
+            record_dir: "samples/recordings".to_string(),
+            record_filename: String::new(),
         },
         HostProfile {
             kind: HostKind::TestHttp,
+            source_mode: RemoteSourceMode::Http,
             url: std::env::var("ARENA_TEST_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:8080/api/v1/state".to_string()),
             token: std::env::var("DATS_TEST_TOKEN").unwrap_or_default(),
             poll_ms: 250,
-            sample_path: String::new(),
+            sample_path: "tmp/bot_output.jsonl".to_string(),
+            record_to_jsonl: false,
+            record_dir: "samples/recordings".to_string(),
+            record_filename: String::new(),
         },
         HostProfile {
             kind: HostKind::ProdHttp,
+            source_mode: RemoteSourceMode::Http,
             url: std::env::var("ARENA_PROD_URL")
-                .unwrap_or_else(|_| "https://games.datsteam.dev/api/v1/state".to_string()),
+                .unwrap_or_else(|_| "http://127.0.0.1:8080/api/v1/state".to_string()),
             token: std::env::var("DATS_PROD_TOKEN").unwrap_or_default(),
             poll_ms: 250,
-            sample_path: String::new(),
+            sample_path: "tmp/bot_prod_output.jsonl".to_string(),
+            record_to_jsonl: false,
+            record_dir: "samples/recordings".to_string(),
+            record_filename: String::new(),
         },
         HostProfile {
             kind: HostKind::SampleFile,
+            source_mode: RemoteSourceMode::JsonlTail,
             url: String::new(),
             token: String::new(),
             poll_ms: 200,
             sample_path: sample_str,
+            record_to_jsonl: false,
+            record_dir: "samples/recordings".to_string(),
+            record_filename: String::new(),
         },
     ];
 

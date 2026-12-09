@@ -1,10 +1,12 @@
 //! Источники состояния мира для визуализатора (`WebSocketSource`, `HttpPollSource`, `SampleFileSource`).
 
+use crate::adapters::{HttpPollMethod, HttpPollSpec, WorldAdapterRegistry};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::collections::VecDeque;
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,10 +39,26 @@ pub enum HostKind {
 impl HostKind {
     pub fn label(self) -> &'static str {
         match self {
-            HostKind::LocalWs => "Local (WS)",
-            HostKind::TestHttp => "Test (HTTP)",
-            HostKind::ProdHttp => "Prod (HTTP)",
-            HostKind::SampleFile => "File (JSONL)",
+            HostKind::LocalWs => "Local",
+            HostKind::TestHttp => "Test",
+            HostKind::ProdHttp => "Prod",
+            HostKind::SampleFile => "File",
+        }
+    }
+}
+
+/// Режим получения данных для удалённых сред (`Test` / `Prod`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteSourceMode {
+    Http,
+    JsonlTail,
+}
+
+impl RemoteSourceMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            RemoteSourceMode::Http => "HTTP",
+            RemoteSourceMode::JsonlTail => "JSONL",
         }
     }
 }
@@ -49,10 +67,14 @@ impl HostKind {
 #[derive(Debug, Clone)]
 pub struct HostProfile {
     pub kind: HostKind,
+    pub source_mode: RemoteSourceMode,
     pub url: String,
     pub token: String,
     pub poll_ms: u64,
     pub sample_path: String,
+    pub record_to_jsonl: bool,
+    pub record_dir: String,
+    pub record_filename: String,
 }
 
 /// Статус источника данных.
@@ -70,50 +92,14 @@ pub trait StateSource: Send {
     fn status(&self) -> SourceStatus;
 }
 
-/// Нормализует ответ локального сервера (`SnapshotEnvelope`) или сырой JSON внешнего Test/Prod API.
+/// Нормализует ответ локального сервера (`SnapshotEnvelope`) или сырой JSON внешнего Test/Prod API
+/// через реестр адаптеров миров.
 pub fn normalize_json_to_envelope(
     raw: Value,
     fallback_game: &str,
     fallback_tick: u64,
 ) -> Result<SnapshotEnvelope, String> {
-    if raw.get("world_state").is_some() && raw.get("game").is_some() {
-        return serde_json::from_value::<SnapshotEnvelope>(raw)
-            .map_err(|e| format!("некорректный ArenaSnapshotEnvelope: {e}"));
-    }
-
-    if !raw.is_object() {
-        return Err("ожидался JSON-объект состояния мира".to_string());
-    }
-
-    let tick = raw
-        .get("tick")
-        .and_then(Value::as_u64)
-        .unwrap_or(fallback_tick);
-    let game = raw
-        .get("game")
-        .and_then(Value::as_str)
-        .unwrap_or(fallback_game)
-        .to_string();
-    let phase = raw
-        .get("phase")
-        .and_then(Value::as_str)
-        .unwrap_or("running")
-        .to_string();
-    let seed = raw
-        .get("seed")
-        .and_then(Value::as_str)
-        .unwrap_or("remote")
-        .to_string();
-
-    Ok(SnapshotEnvelope {
-        phase,
-        game,
-        seed,
-        tick,
-        round_elapsed_ms: 0,
-        world_state: raw,
-        summary: None,
-    })
+    WorldAdapterRegistry::with_defaults().normalize_json(raw, fallback_game, fallback_tick)
 }
 
 /// Живой источник данных по WebSocket (`/stream/visualizer`).
@@ -214,6 +200,24 @@ impl HttpPollSource {
         poll_ms: u64,
         fallback_game: impl Into<String>,
     ) -> Self {
+        Self::connect_with_spec(
+            url,
+            token,
+            poll_ms,
+            fallback_game,
+            HttpPollSpec::default(),
+            Arc::new(WorldAdapterRegistry::with_defaults()),
+        )
+    }
+
+    pub fn connect_with_spec(
+        url: impl Into<String>,
+        token: impl Into<String>,
+        poll_ms: u64,
+        fallback_game: impl Into<String>,
+        spec: HttpPollSpec,
+        registry: Arc<WorldAdapterRegistry>,
+    ) -> Self {
         let url = url.into();
         let token = token.into();
         let fallback_game = fallback_game.into();
@@ -235,7 +239,14 @@ impl HttpPollSource {
 
             let mut local_tick = 0_u64;
             while !stop_bg.load(Ordering::Relaxed) {
-                let mut req = client.get(&url).header("Accept-Encoding", "gzip");
+                let mut req = match &spec.method {
+                    HttpPollMethod::Get => client.get(&url),
+                    HttpPollMethod::PostJson(body) => client
+                        .post(&url)
+                        .header("Content-Type", "application/json")
+                        .body(body.clone()),
+                };
+                req = req.header("Accept-Encoding", "gzip, deflate");
                 if !token.trim().is_empty() {
                     req = req.header("X-Auth-Token", token.trim());
                 }
@@ -255,7 +266,7 @@ impl HttpPollSource {
 
                         match parsed.and_then(|val| {
                             local_tick += 1;
-                            normalize_json_to_envelope(val, &fallback_game, local_tick)
+                            registry.normalize_json(val, &fallback_game, local_tick)
                         }) {
                             Ok(env) => {
                                 *latest_bg.lock().expect("latest lock") = Some(env);
@@ -306,7 +317,7 @@ impl StateSource for HttpPollSource {
 }
 
 fn decode_json_bytes(bytes: &[u8], is_gzip: bool) -> Result<Value, String> {
-    if !is_gzip {
+    if !is_gzip || !bytes.starts_with(&[0x1f, 0x8b]) {
         return serde_json::from_slice(bytes).map_err(|e| format!("JSON error: {e}"));
     }
     let mut decoder = GzDecoder::new(bytes);
@@ -440,5 +451,248 @@ impl StateSource for SampleFileSource {
             index: self.index,
             total: self.snapshots.len(),
         }
+    }
+}
+
+/// Живой источник данных, дочитывающий `.jsonl`-файл по мере записи ботом (`tail -f`).
+pub struct SampleTailSource {
+    queue: Arc<Mutex<VecDeque<SnapshotEnvelope>>>,
+    status: Arc<Mutex<SourceStatus>>,
+    stop_flag: Arc<AtomicBool>,
+}
+
+impl SampleTailSource {
+    pub fn connect(
+        path: impl Into<String>,
+        fallback_game: impl Into<String>,
+        registry: Arc<WorldAdapterRegistry>,
+    ) -> Self {
+        let path = path.into();
+        let fallback_game = fallback_game.into();
+
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let status = Arc::new(Mutex::new(SourceStatus::Connecting));
+        let stop_flag = Arc::new(AtomicBool::new(false));
+
+        let queue_bg = Arc::clone(&queue);
+        let status_bg = Arc::clone(&status);
+        let stop_bg = Arc::clone(&stop_flag);
+
+        thread::spawn(move || {
+            let mut offset = 0_u64;
+            let mut local_tick = 0_u64;
+            while !stop_bg.load(Ordering::Relaxed) {
+                match File::open(&path) {
+                    Ok(mut file) => {
+                        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+                        if len < offset {
+                            offset = 0;
+                        }
+                        if len > offset && file.seek(SeekFrom::Start(offset)).is_ok() {
+                            let mut reader = BufReader::new(file);
+                            let mut line = String::new();
+                            let mut parsed_any = false;
+                            loop {
+                                line.clear();
+                                match reader.read_line(&mut line) {
+                                    Ok(0) => break,
+                                    Ok(n) => {
+                                        if !line.ends_with('\n') {
+                                            break;
+                                        }
+                                        offset += n as u64;
+                                        let trimmed = line.trim();
+                                        if trimmed.is_empty() {
+                                            continue;
+                                        }
+                                        if let Some(snap) = parse_tail_line(
+                                            trimmed,
+                                            &fallback_game,
+                                            &mut local_tick,
+                                            &registry,
+                                        ) {
+                                            queue_bg
+                                                .lock()
+                                                .expect("tail queue lock")
+                                                .push_back(snap);
+                                            parsed_any = true;
+                                        }
+                                    }
+                                    Err(err) => {
+                                        *status_bg.lock().expect("status lock") =
+                                            SourceStatus::Disconnected(err.to_string());
+                                        break;
+                                    }
+                                }
+                            }
+                            if parsed_any || offset > 0 {
+                                *status_bg.lock().expect("status lock") = SourceStatus::Connected;
+                            }
+                        } else if offset > 0 {
+                            *status_bg.lock().expect("status lock") = SourceStatus::Connected;
+                        } else {
+                            *status_bg.lock().expect("status lock") = SourceStatus::Connecting;
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        offset = 0;
+                        *status_bg.lock().expect("status lock") = SourceStatus::Connecting;
+                    }
+                    Err(err) => {
+                        *status_bg.lock().expect("status lock") =
+                            SourceStatus::Disconnected(err.to_string());
+                    }
+                }
+                thread::sleep(Duration::from_millis(80));
+            }
+        });
+
+        Self {
+            queue,
+            status,
+            stop_flag,
+        }
+    }
+}
+
+fn parse_tail_line(
+    trimmed: &str,
+    fallback_game: &str,
+    local_tick: &mut u64,
+    registry: &WorldAdapterRegistry,
+) -> Option<SnapshotEnvelope> {
+    if let Ok(SampleLine::Tick { snapshot }) = serde_json::from_str::<SampleLine>(trimmed) {
+        return Some(snapshot);
+    }
+    let val: Value = serde_json::from_str(trimmed).ok()?;
+    if matches!(
+        val.get("type").and_then(Value::as_str),
+        Some("meta" | "summary")
+    ) {
+        return None;
+    }
+    *local_tick += 1;
+    registry
+        .normalize_json(val, fallback_game, *local_tick)
+        .ok()
+}
+
+impl Drop for SampleTailSource {
+    fn drop(&mut self) {
+        self.stop_flag.store(true, Ordering::Relaxed);
+    }
+}
+
+impl StateSource for SampleTailSource {
+    fn poll_snapshot(&mut self) -> Option<SnapshotEnvelope> {
+        self.queue.lock().expect("tail queue lock").pop_front()
+    }
+
+    fn status(&self) -> SourceStatus {
+        self.status.lock().expect("status lock").clone()
+    }
+}
+
+/// Потоковый live-писатель новых снимков в JSONL-файл (для записи HTTP-поллинга).
+pub struct JsonlAppendWriter {
+    dir: std::path::PathBuf,
+    custom_filename: String,
+    host_label: String,
+    tick_ms: u64,
+    writer: Option<BufWriter<File>>,
+    resolved_path: Option<std::path::PathBuf>,
+    meta_written: bool,
+}
+
+impl JsonlAppendWriter {
+    pub fn prepare(dir: &Path, custom_filename: &str, host_label: &str, tick_ms: u64) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            custom_filename: custom_filename.trim().to_string(),
+            host_label: host_label.trim().to_lowercase(),
+            tick_ms: tick_ms.max(50),
+            writer: None,
+            resolved_path: None,
+            meta_written: false,
+        }
+    }
+
+    fn sanitize_part(raw: &str, fallback: &str) -> String {
+        let cleaned: String = raw
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let trimmed = cleaned.trim_matches('_');
+        if trimmed.is_empty() {
+            fallback.to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
+    fn resolve_filename(&self, snap: &SnapshotEnvelope) -> String {
+        if !self.custom_filename.is_empty() {
+            if self.custom_filename.ends_with(".jsonl") {
+                return self.custom_filename.clone();
+            }
+            return format!("{}.jsonl", self.custom_filename);
+        }
+
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let game = Self::sanitize_part(&snap.game, "world");
+        let seed = Self::sanitize_part(&snap.seed, "arena");
+        let host = Self::sanitize_part(&self.host_label, "http");
+        format!("{ts}_{game}_{seed}_{host}.jsonl")
+    }
+
+    fn ensure_open(&mut self, snap: &SnapshotEnvelope) -> Result<(), String> {
+        if self.writer.is_some() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&self.dir)
+            .map_err(|e| format!("не удалось создать папку {}: {e}", self.dir.display()))?;
+        let path = self.dir.join(self.resolve_filename(snap));
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| format!("не удалось открыть {}: {e}", path.display()))?;
+        self.resolved_path = Some(path);
+        self.writer = Some(BufWriter::new(file));
+        Ok(())
+    }
+
+    pub fn write_tick(&mut self, snap: &SnapshotEnvelope) -> Result<(), String> {
+        self.ensure_open(snap)?;
+        let writer = self.writer.as_mut().expect("writer initialized");
+        if !self.meta_written {
+            let meta = serde_json::json!({
+                "type": "meta",
+                "game": snap.game,
+                "seed": snap.seed,
+                "tick_ms": self.tick_ms,
+            });
+            writeln!(writer, "{meta}").map_err(|e| e.to_string())?;
+            self.meta_written = true;
+        }
+        let line = serde_json::json!({
+            "type": "tick",
+            "snapshot": snap,
+        });
+        writeln!(writer, "{line}").map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.resolved_path.as_deref()
     }
 }

@@ -64,6 +64,10 @@ impl ServerCliConfig {
         if let Some(v) = non_empty_env(&get_env, "ARENA_TICK_MS") {
             cfg.tick_ms = parse_positive_u64("ARENA_TICK_MS", &v)?;
         }
+        if let Some(v) = non_empty_env(&get_env, "ARENA_ROUND_MINUTES") {
+            let mins = parse_positive_u64("ARENA_ROUND_MINUTES", &v)?;
+            cfg.round_seconds = Some(mins.saturating_mul(60));
+        }
         if let Some(v) = non_empty_env(&get_env, "ARENA_ROUND_SECONDS") {
             cfg.round_seconds = Some(parse_positive_u64("ARENA_ROUND_SECONDS", &v)?);
         }
@@ -106,6 +110,11 @@ impl ServerCliConfig {
                 "--round-seconds" => {
                     let raw = next_value(&mut iter, "--round-seconds")?;
                     cfg.round_seconds = Some(parse_positive_u64("--round-seconds", &raw)?);
+                }
+                "--round-minutes" => {
+                    let raw = next_value(&mut iter, "--round-minutes")?;
+                    let mins = parse_positive_u64("--round-minutes", &raw)?;
+                    cfg.round_seconds = Some(mins.saturating_mul(60));
                 }
                 "--bind" => {
                     let raw = next_value(&mut iter, "--bind")?;
@@ -187,6 +196,7 @@ arena-server — абстрактный сервер арены DatsEscape
   --world-config <path>    Путь к JSON-конфигу мира (env: ARENA_WORLD_CONFIG)
   --tick-ms <ms>           Длительность тика в мс (env: ARENA_TICK_MS, по умолчанию: 200)
   --round-seconds <sec>    Длительность раунда в сек (env: ARENA_ROUND_SECONDS)
+  --round-minutes <min>    Длительность раунда в мин (env: ARENA_ROUND_MINUTES)
   --auto-start             Запустить раунд сразу без ожидания в лобби (env: ARENA_AUTO_START)
   --bind <addr:port>       Адрес прослушивания HTTP/WS (env: ARENA_BIND, по умолчанию: 0.0.0.0:8080)
   --record-samples <dir>   Каталог записи сэмплов JSONL (env: ARENA_RECORD_SAMPLES)

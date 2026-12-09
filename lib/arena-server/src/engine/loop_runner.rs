@@ -60,6 +60,7 @@ struct EngineInner {
     checkpoints: Mutex<VecDeque<(u64, Value)>>,
     recorder: RwLock<Option<SampleRecorder>>,
     notify_tx: watch::Sender<u64>,
+    last_step_at: RwLock<tokio::time::Instant>,
 }
 
 /// Потокобезопасное ядро арены, управляющее фазами раунда, буфером команд и тиками.
@@ -111,6 +112,7 @@ impl GameEngine {
                 checkpoints: Mutex::new(checkpoints),
                 recorder: RwLock::new(None),
                 notify_tx,
+                last_step_at: RwLock::new(tokio::time::Instant::now()),
             }),
         })
     }
@@ -140,6 +142,26 @@ impl GameEngine {
     /// Возвращает последний опубликованный снимок арены.
     pub fn snapshot(&self) -> ArenaSnapshotEnvelope {
         self.inner.state.read().clone()
+    }
+
+    /// Возвращает оставшееся время текущего тика (мс).
+    pub fn tick_remain_ms(&self) -> u64 {
+        let elapsed = self.inner.last_step_at.read().elapsed().as_millis() as u64;
+        self.inner.config.tick_ms.saturating_sub(elapsed)
+    }
+
+    /// Возвращает персонализированный снимок мира для конкретного `viewer` (с подстановкой `tickRemainMs`).
+    pub fn snapshot_for(&self, viewer: Option<&str>) -> Result<Value, EngineError> {
+        let mut val = self.inner.world.lock().snapshot_json(viewer)?;
+        if let Some(obj) = val.as_object_mut() {
+            if obj.contains_key("tickRemainMs") {
+                obj.insert(
+                    "tickRemainMs".to_string(),
+                    Value::from(self.tick_remain_ms()),
+                );
+            }
+        }
+        Ok(val)
     }
 
     /// Возвращает подписку на уведомления об обновлении тика/фазы.
@@ -428,6 +450,7 @@ impl GameEngine {
         }
         let envelope = state.clone();
         drop(state);
+        *self.inner.last_step_at.write() = tokio::time::Instant::now();
 
         {
             let mut cps = self.inner.checkpoints.lock();

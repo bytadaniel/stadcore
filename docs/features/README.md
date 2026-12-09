@@ -12,3 +12,9 @@
 - [`FE-006`](FE-006-visualizer-core-and-sample-playback.md) — Каркас нативного Rust/egui-визуализатора с поддержкой WS и сэмплов.
 - [`FE-007`](FE-007-visualizer-mission-control.md) — Визуализатор «Операционка»: Fullscreen, выбор хоста/мира, `NO SIGNAL` и `Live`/`Rewind` таймлайн.
 - [`FE-008`](FE-008-state-injection-and-rollback.md) — Инъекция состояния (`Test`/`Prod` → `Local`) и чекпоинты с откатом (`Rollback`).
+- [`FE-009`](FE-009-snake3d-visualizer-adapter.md) — Адаптер визуализатора под Snake3D API (`DatsNewWay`).
+- [`FE-010`](FE-010-visualizer-live-jsonl-tail.md) — Выбор источника (`HTTP` / `JSONL Tail`) для сред `Test` и `Prod`.
+- [`FE-011`](FE-011-snake3d-bot.md) — Бот для мира `snake3d` (`bots/snake3d/`) с 3D-поиском пути и rate-limiter.
+- [`FE-012`](FE-012-snake3d-local-server.md) — Локальный сервер-клон мира `snake3d` (`DatsNewWay`).
+- [`FE-013`](FE-013-datsescape-world-and-bot.md) — Интеграция мира `datsescape` (каркас и чеклист дня геймтона).
+- [`FE-014`](FE-014-headless-fast-simulation.md) — Быстрая безголовая симуляция (`headless_sim`) и бенчмарк ботов.

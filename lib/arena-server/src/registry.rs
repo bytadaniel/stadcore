@@ -3,7 +3,7 @@
 //! Позволяет переключать активную механику через `--game <id>`.
 
 use crate::world::{DynWorld, EchoWorld};
-use crate::worlds::{DatsMagicLiteWorld, GridDemoWorld};
+use crate::worlds::{DatsEscapeWorld, DatsMagicLiteWorld, GridDemoWorld, Snake3DWorld};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -43,6 +43,12 @@ impl WorldRegistry {
         registry
             .register("datsmagic-lite", || Box::new(DatsMagicLiteWorld::default()))
             .expect("встроенный мир datsmagic-lite не должен дублироваться");
+        registry
+            .register("snake3d", || Box::new(Snake3DWorld::default()))
+            .expect("встроенный мир snake3d не должен дублироваться");
+        registry
+            .register("datsescape", || Box::new(DatsEscapeWorld::default()))
+            .expect("встроенный мир datsescape не должен дублироваться");
         registry
     }
 

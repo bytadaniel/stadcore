@@ -85,6 +85,82 @@ pub async fn post_move(
     json_response(&headers, &snap)
 }
 
+/// `POST /api/move` — совместимый с `Snake3D API` маршрут (авто-вход, команды, персонализированный `dto.MoveResponse`).
+pub async fn post_snake3d_move(
+    State(engine): State<GameEngine>,
+    Extension(AuthToken(player_id)): Extension<AuthToken>,
+    headers: HeaderMap,
+    Json(command): Json<Value>,
+) -> Result<Response, ApiError> {
+    if engine.phase() == ArenaPhase::Lobby {
+        let _ = engine.start_round();
+    }
+    engine.join_player(&player_id)?;
+
+    let has_commands = command
+        .get("snakes")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty());
+    if has_commands {
+        engine.submit_command(player_id.clone(), command)?;
+    }
+
+    let snap = engine.snapshot_for(Some(&player_id))?;
+    json_response(&headers, &snap)
+}
+
+/// `GET /api/rounds` — расписание локального раунда (`swagger.RoundListResponse`).
+pub async fn get_snake3d_rounds(
+    State(engine): State<GameEngine>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let snap = engine.snapshot();
+    let status = match snap.phase {
+        ArenaPhase::Running => "active",
+        ArenaPhase::Lobby => "pending",
+        ArenaPhase::Finished => "finished",
+    };
+    let payload = serde_json::json!({
+        "eventId": "local",
+        "now": "2026-01-01T00:00:00Z",
+        "rounds": [{
+            "name": format!("Local {}", snap.game),
+            "startAt": "2026-01-01T00:00:00Z",
+            "endAt": "2026-01-01T01:00:00Z",
+            "duration": engine.config().round_seconds.unwrap_or(3600),
+            "repeat": 1,
+            "status": status
+        }]
+    });
+    json_response(&headers, &payload)
+}
+
+/// `GET /api/logs` — логи игрока (`Snake3D API`).
+pub async fn get_snake3d_logs(headers: HeaderMap) -> Result<Response, ApiError> {
+    json_response(&headers, &serde_json::json!([]))
+}
+
+/// `GET /stats` — статистика локального раунда (`Snake3D API`).
+pub async fn get_snake3d_stats(
+    State(engine): State<GameEngine>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let snap = engine.snapshot();
+    let payload = serde_json::json!({
+        "achieves": [],
+        "realms": {
+            "local": {
+                "game": snap.game,
+                "realm": "local",
+                "startedAt": "2026-01-01T00:00:00Z",
+                "players": []
+            }
+        },
+        "total": { "players": [] }
+    });
+    json_response(&headers, &payload)
+}
+
 /// `POST /api/v1/admin/start` — перевод арены из `Lobby` в `Running`.
 pub async fn post_admin_start(
     State(engine): State<GameEngine>,

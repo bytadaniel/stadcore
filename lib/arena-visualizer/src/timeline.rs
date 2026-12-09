@@ -55,14 +55,14 @@ impl TimelineBuffer {
         self.mode
     }
 
-    /// Добавляет новый снимок в историю. Дубликаты того же тика и фазы не раздувают буфер.
-    pub fn push(&mut self, snap: SnapshotEnvelope) {
+    /// Добавляет новый снимок в историю. Возвращает `true`, если кадр новый (не дубликат).
+    pub fn push(&mut self, snap: SnapshotEnvelope) -> bool {
         if let Some(last) = self.frames.back()
             && last.tick == snap.tick
             && last.game == snap.game
             && last.phase == snap.phase
         {
-            return;
+            return false;
         }
 
         if self.frames.len() >= self.max_capacity {
@@ -75,6 +75,7 @@ impl TimelineBuffer {
         if self.mode == TimeMode::Live {
             self.cursor = self.frames.len() - 1;
         }
+        true
     }
 
     /// Возвращает снимок под текущим курсором.

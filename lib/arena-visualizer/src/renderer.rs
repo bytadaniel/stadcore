@@ -1,5 +1,6 @@
 //! Абстрактный слой рендеринга миров в `egui` (`WorldRenderer`) и 2D-камера.
 
+use crate::adapters::WorldAdapterRegistry;
 use crate::source::SnapshotEnvelope;
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Stroke, Vec2 as EguiVec2};
 
@@ -29,7 +30,8 @@ impl Camera2D {
     }
 
     pub fn handle_input(&mut self, ui: &egui::Ui, response: &egui::Response) {
-        if response.dragged() {
+        let shift = ui.input(|i| i.modifiers.shift);
+        if response.dragged_by(egui::PointerButton::Primary) && !shift {
             let delta = response.drag_delta();
             self.center.x -= delta.x / self.zoom;
             self.center.y += delta.y / self.zoom;
@@ -56,113 +58,6 @@ pub trait WorldRenderer {
     );
 }
 
-/// Рендерер для дискретного мира `grid-demo`.
-pub struct GridDemoRenderer;
-
-impl WorldRenderer for GridDemoRenderer {
-    fn render(
-        &self,
-        _ui: &mut egui::Ui,
-        painter: &Painter,
-        rect: Rect,
-        cam: &Camera2D,
-        snap: &SnapshotEnvelope,
-    ) {
-        let width = snap.world_state["width"].as_i64().unwrap_or(16) as f32;
-        let height = snap.world_state["height"].as_i64().unwrap_or(16) as f32;
-
-        let p0 = cam.world_to_screen(rect, 0.0, 0.0);
-        let p1 = cam.world_to_screen(rect, width, height);
-        let bounds = Rect::from_two_pos(p0, p1);
-        painter.rect_stroke(
-            bounds,
-            0.0,
-            Stroke::new(1.5, Color32::from_rgb(80, 120, 180)),
-            egui::StrokeKind::Outside,
-        );
-
-        if let Some(targets) = snap.world_state["targets"].as_array() {
-            for t in targets {
-                let x = t["x"].as_f64().unwrap_or(0.0) as f32 + 0.5;
-                let y = t["y"].as_f64().unwrap_or(0.0) as f32 + 0.5;
-                let pos = cam.world_to_screen(rect, x, y);
-                painter.circle_filled(pos, (cam.zoom * 0.25).max(3.0), Color32::GOLD);
-            }
-        }
-
-        if let Some(players) = snap.world_state["players"].as_object() {
-            for (name, p) in players {
-                let x = p["pos"]["x"].as_f64().unwrap_or(0.0) as f32 + 0.5;
-                let y = p["pos"]["y"].as_f64().unwrap_or(0.0) as f32 + 0.5;
-                let pos = cam.world_to_screen(rect, x, y);
-                painter.circle_filled(pos, (cam.zoom * 0.35).max(4.0), Color32::LIGHT_BLUE);
-                painter.text(
-                    pos + EguiVec2::new(0.0, -14.0),
-                    egui::Align2::CENTER_BOTTOM,
-                    name,
-                    egui::FontId::proportional(11.0),
-                    Color32::WHITE,
-                );
-            }
-        }
-    }
-}
-
-/// Рендерер для непрерывного 2D-мира `datsmagic-lite`.
-pub struct DatsMagicLiteRenderer;
-
-impl WorldRenderer for DatsMagicLiteRenderer {
-    fn render(
-        &self,
-        _ui: &mut egui::Ui,
-        painter: &Painter,
-        rect: Rect,
-        cam: &Camera2D,
-        snap: &SnapshotEnvelope,
-    ) {
-        let width = snap.world_state["width"].as_f64().unwrap_or(1000.0) as f32;
-        let height = snap.world_state["height"].as_f64().unwrap_or(1000.0) as f32;
-
-        let p0 = cam.world_to_screen(rect, 0.0, 0.0);
-        let p1 = cam.world_to_screen(rect, width, height);
-        painter.rect_stroke(
-            Rect::from_two_pos(p0, p1),
-            0.0,
-            Stroke::new(1.5, Color32::from_rgb(190, 140, 70)),
-            egui::StrokeKind::Outside,
-        );
-
-        if let Some(coins) = snap.world_state["coins"].as_array() {
-            for c in coins {
-                let x = c["x"].as_f64().unwrap_or(0.0) as f32;
-                let y = c["y"].as_f64().unwrap_or(0.0) as f32;
-                let pos = cam.world_to_screen(rect, x, y);
-                painter.circle_filled(pos, (cam.zoom * 6.0).max(3.0), Color32::GOLD);
-            }
-        }
-
-        if let Some(players) = snap.world_state["players"].as_object() {
-            for (name, p) in players {
-                let x = p["pos"]["x"].as_f64().unwrap_or(0.0) as f32;
-                let y = p["pos"]["y"].as_f64().unwrap_or(0.0) as f32;
-                let vx = p["vel"]["x"].as_f64().unwrap_or(0.0) as f32;
-                let vy = p["vel"]["y"].as_f64().unwrap_or(0.0) as f32;
-                let pos = cam.world_to_screen(rect, x, y);
-                let tip = cam.world_to_screen(rect, x + vx * 0.25, y + vy * 0.25);
-                painter.line_segment([pos, tip], Stroke::new(1.5, Color32::GREEN));
-                painter.circle_filled(pos, (cam.zoom * 8.0).max(4.0), Color32::LIGHT_BLUE);
-                painter.text(
-                    pos + EguiVec2::new(0.0, -14.0),
-                    egui::Align2::CENTER_BOTTOM,
-                    name,
-                    egui::FontId::proportional(11.0),
-                    Color32::WHITE,
-                );
-            }
-        }
-    }
-}
-
 /// Fallback-рендерер для неизвестных или новых миров (JSON-инспектор).
 pub struct RawJsonRenderer;
 
@@ -183,7 +78,7 @@ impl WorldRenderer for RawJsonRenderer {
     }
 }
 
-/// Выбирает рендерер по `game`.
+/// Выбирает рендерер из реестра адаптеров по `snap.game`.
 pub fn render_world_snapshot(
     ui: &mut egui::Ui,
     painter: &Painter,
@@ -191,11 +86,7 @@ pub fn render_world_snapshot(
     cam: &Camera2D,
     snap: &SnapshotEnvelope,
 ) {
-    match snap.game.as_str() {
-        "grid-demo" => GridDemoRenderer.render(ui, painter, rect, cam, snap),
-        "datsmagic-lite" => DatsMagicLiteRenderer.render(ui, painter, rect, cam, snap),
-        _ => RawJsonRenderer.render(ui, painter, rect, cam, snap),
-    }
+    WorldAdapterRegistry::with_defaults().render(ui, painter, rect, cam, snap);
 }
 
 /// Экран отсутствия сигнала (`NO SIGNAL`) при потере связи, пустом буфере или несовпадении мира.
