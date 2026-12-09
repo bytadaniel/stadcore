@@ -6,7 +6,8 @@
 
 - [`adr/`](adr/ADR-001-repository-layout.md) — архитектурные решения (ADR):
   - [`ADR-001`](adr/ADR-001-repository-layout.md) — структура репозитория и выделение движка;
-  - [`ADR-002`](adr/ADR-002-abstract-arena-server.md) — абстрактный `arena-server` на Rust и подключаемые механики миров.
+  - [`ADR-002`](adr/ADR-002-abstract-arena-server.md) — абстрактный `arena-server` на Rust и подключаемые механики миров;
+  - [`ADR-003`](adr/ADR-003-visualizer-mission-control-and-checkpoints.md) — визуализатор «Операционка», JSONL-таймлайн и инъекция состояния с откатом.
 - [`domain/`](domain/README.md) — описания предметной области (`DR-NNN-*`).
 - [`features/`](features/README.md) — технические спецификации фич (`FE-NNN-*`).
 - [`components/`](components/README.md) — документация отдельных компонентов.

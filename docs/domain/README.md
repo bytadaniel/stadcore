@@ -8,3 +8,4 @@
 - [`DR-002`](DR-002-tick-loop-and-command-buffer.md) — Тиковый цикл и буферизация команд.
 - [`DR-003`](DR-003-world-state-sampling-and-replay.md) — Сэмплирование и воспроизведение состояния мира (`samples/`).
 - [`DR-004`](DR-004-visualization-and-telemetry.md) — Наблюдение и визуализация состояния мира.
+- [`DR-005`](DR-005-state-injection-and-checkpoints.md) — Инъекция состояния (`Test`/`Prod` → `Local`) и чекпоинты с откатом.
