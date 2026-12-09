@@ -1,8 +1,10 @@
+use arena_server::api::{create_api_router, ApiConfig};
 use arena_server::cli::{CliError, ServerCliConfig};
 use arena_server::engine::{CommandPolicy, EngineConfig, GameEngine};
 use arena_server::registry::WorldRegistry;
 use serde_json::Value;
 use std::path::Path;
+use tokio::net::TcpListener;
 use tracing::{error, info, Level};
 use tracing_subscriber::FmtSubscriber;
 
@@ -69,6 +71,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     let loop_handle = engine.spawn_loop();
+    let router = create_api_router(engine.clone(), ApiConfig::default());
+    let listener = TcpListener::bind(cli.bind).await?;
 
     info!(
         game = %engine.snapshot().game,
@@ -78,10 +82,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         round_seconds = ?cli.round_seconds,
         auto_start = cli.auto_start,
         bind = %cli.bind,
-        "Ядро arena-server запущено (ожидание API-слоя FE-003 или сигнала завершения)"
+        "arena-server HTTP/WS API запущен"
     );
 
-    tokio::signal::ctrl_c().await?;
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+
     info!("Получен сигнал завершения, остановка arena-server");
     loop_handle.abort();
     Ok(())

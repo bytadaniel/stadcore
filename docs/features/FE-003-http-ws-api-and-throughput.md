@@ -44,13 +44,13 @@ related_domain_records:
 
 ## 3. План реализации (детерминированные задачи)
 
-- [ ] **FE-003.1:** Перенести `ApiError` и унифицированную обработку ошибок HTTP (`400`, `401`, `409`, `429`).
-- [ ] **FE-003.2:** Реализовать `auth_middleware` (`X-Auth-Token`) и per-token rate limiter (переиспользуя подход `FE-027` из `open-datsmagic`).
-- [ ] **FE-003.3:** Реализовать `gzip` negotiation (`Accept-Encoding: gzip` → `Content-Encoding: gzip`) для JSON-ответов.
-- [ ] **FE-003.4:** Реализовать игровые маршруты (`POST /api/v1/move`, `GET /api/v1/state`) и поддержку кастомного маршрута/префикса из конфига.
-- [ ] **FE-003.5:** Реализовать маршруты лобби и управления раундом (`/health`, `/api/v1/lobby/join`, `/api/v1/admin/*`).
-- [ ] **FE-003.6:** Реализовать WebSocket `/stream/visualizer`, подписанный на `watch`-канал `GameEngine`.
-- [ ] **FE-003.7:** Написать интеграционные тесты API (авторизация, rate-limit `429`, `gzip`, старт/стоп раунда, WS-подписка).
+- [x] **FE-003.1:** Перенести `ApiError` и унифицированную обработку ошибок HTTP (`400`, `401`, `409`, `429`).
+- [x] **FE-003.2:** Реализовать `auth_middleware` (`X-Auth-Token`) и per-token rate limiter (переиспользуя подход `FE-027` из `open-datsmagic`).
+- [x] **FE-003.3:** Реализовать `gzip` negotiation (`Accept-Encoding: gzip` → `Content-Encoding: gzip`) для JSON-ответов.
+- [x] **FE-003.4:** Реализовать игровые маршруты (`POST /api/v1/move`, `GET /api/v1/state`) и поддержку кастомного маршрута/префикса из конфига.
+- [x] **FE-003.5:** Реализовать маршруты лобби и управления раундом (`/health`, `/api/v1/lobby/join`, `/api/v1/admin/*`).
+- [x] **FE-003.6:** Реализовать WebSocket `/stream/visualizer`, подписанный на `watch`-канал `GameEngine`.
+- [x] **FE-003.7:** Написать интеграционные тесты API (авторизация, rate-limit `429`, `gzip`, старт/стоп раунда, WS-подписка).
 
 ---
 

@@ -31,6 +31,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-test",
+ "tokio-tungstenite",
  "tower",
  "tracing",
  "tracing-subscriber",

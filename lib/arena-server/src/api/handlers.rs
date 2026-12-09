@@ -1,0 +1,155 @@
+//! HTTP и WebSocket обработчики `arena-server`.
+
+use super::compression::json_response;
+use super::errors::ApiError;
+use super::middleware::AuthToken;
+use crate::engine::{ArenaPhase, GameEngine};
+use axum::extract::ws::{Message, WebSocket};
+use axum::extract::{Extension, State, WebSocketUpgrade};
+use axum::http::HeaderMap;
+use axum::response::Response;
+use axum::Json;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tracing::debug;
+
+#[derive(Debug, Serialize)]
+pub struct HealthResponse {
+    pub status: &'static str,
+    pub game: String,
+    pub phase: ArenaPhase,
+    pub tick: u64,
+    pub seed: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ResetRequest {
+    pub seed: Option<String>,
+    pub config: Option<Value>,
+}
+
+/// `GET /health` — состояние сервера, текущей игры и фазы раунда.
+pub async fn get_health(State(engine): State<GameEngine>) -> Json<HealthResponse> {
+    let snap = engine.snapshot();
+    Json(HealthResponse {
+        status: "ok",
+        game: snap.game,
+        phase: snap.phase,
+        tick: snap.tick,
+        seed: snap.seed,
+    })
+}
+
+/// `GET /api/v1/state` — чтение текущего полного снимка арены (с поддержкой gzip).
+pub async fn get_state(
+    State(engine): State<GameEngine>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let snap = engine.snapshot();
+    json_response(&headers, &snap)
+}
+
+/// `POST /api/v1/lobby/join` — регистрация игрока в текущей арене.
+pub async fn post_lobby_join(
+    State(engine): State<GameEngine>,
+    Extension(AuthToken(player_id)): Extension<AuthToken>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    engine.join_player(&player_id)?;
+    let snap = engine.snapshot();
+    json_response(&headers, &snap)
+}
+
+/// `POST /api/v1/move` — приём команды игрока и возврат полного снимка арены.
+pub async fn post_move(
+    State(engine): State<GameEngine>,
+    Extension(AuthToken(player_id)): Extension<AuthToken>,
+    headers: HeaderMap,
+    Json(command): Json<Value>,
+) -> Result<Response, ApiError> {
+    engine.submit_command(player_id, command)?;
+    let snap = engine.snapshot();
+    json_response(&headers, &snap)
+}
+
+/// `POST /api/v1/admin/start` — перевод арены из `Lobby` в `Running`.
+pub async fn post_admin_start(
+    State(engine): State<GameEngine>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    engine.start_round()?;
+    let snap = engine.snapshot();
+    json_response(&headers, &snap)
+}
+
+/// `POST /api/v1/admin/stop` — принудительное завершение раунда (`Running -> Finished`).
+pub async fn post_admin_stop(
+    State(engine): State<GameEngine>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    engine.stop_round()?;
+    let snap = engine.snapshot();
+    json_response(&headers, &snap)
+}
+
+/// `POST /api/v1/admin/reset` — сброс раунда с опциональной сменой `seed` и `config`.
+pub async fn post_admin_reset(
+    State(engine): State<GameEngine>,
+    headers: HeaderMap,
+    body: Option<Json<ResetRequest>>,
+) -> Result<Response, ApiError> {
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    engine.reset_round(req.seed, req.config)?;
+    let snap = engine.snapshot();
+    json_response(&headers, &snap)
+}
+
+/// `GET /stream/visualizer` — WebSocket-поток снимков арены для визуализатора.
+pub async fn ws_visualizer(ws: WebSocketUpgrade, State(engine): State<GameEngine>) -> Response {
+    ws.on_upgrade(move |socket| handle_visualizer_socket(socket, engine))
+}
+
+async fn handle_visualizer_socket(mut socket: WebSocket, engine: GameEngine) {
+    let mut rx = engine.subscribe();
+
+    if send_snapshot(&mut socket, &engine).await.is_err() {
+        return;
+    }
+
+    loop {
+        tokio::select! {
+            changed = rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                if send_snapshot(&mut socket, &engine).await.is_err() {
+                    break;
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Ping(payload))) => {
+                        if socket.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(err)) => {
+                        debug!(error = %err, "WS клиент отключился с ошибкой");
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn send_snapshot(socket: &mut WebSocket, engine: &GameEngine) -> Result<(), ()> {
+    let snap = engine.snapshot();
+    let text = serde_json::to_string(&snap).map_err(|_| ())?;
+    socket
+        .send(Message::Text(text.into()))
+        .await
+        .map_err(|_| ())
+}
