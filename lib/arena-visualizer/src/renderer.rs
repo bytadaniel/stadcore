@@ -197,3 +197,41 @@ pub fn render_world_snapshot(
         _ => RawJsonRenderer.render(ui, painter, rect, cam, snap),
     }
 }
+
+/// Экран отсутствия сигнала (`NO SIGNAL`) при потере связи, пустом буфере или несовпадении мира.
+pub fn render_no_signal(
+    painter: &Painter,
+    rect: Rect,
+    host_label: &str,
+    selected_world: &str,
+    reason: &str,
+) {
+    let center = rect.center();
+    painter.rect_stroke(
+        rect.shrink(24.0),
+        8.0,
+        Stroke::new(2.0, Color32::from_rgb(160, 60, 60)),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        center + EguiVec2::new(0.0, -28.0),
+        egui::Align2::CENTER_CENTER,
+        "NO SIGNAL",
+        egui::FontId::monospace(36.0),
+        Color32::from_rgb(235, 90, 90),
+    );
+    painter.text(
+        center + EguiVec2::new(0.0, 12.0),
+        egui::Align2::CENTER_CENTER,
+        format!("Хост: {host_label}  |  Мир: {selected_world}"),
+        egui::FontId::proportional(15.0),
+        Color32::LIGHT_GRAY,
+    );
+    painter.text(
+        center + EguiVec2::new(0.0, 38.0),
+        egui::Align2::CENTER_CENTER,
+        reason,
+        egui::FontId::proportional(13.0),
+        Color32::GRAY,
+    );
+}

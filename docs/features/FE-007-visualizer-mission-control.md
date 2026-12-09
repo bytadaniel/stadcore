@@ -56,12 +56,12 @@ related_domain_records:
 
 ## 3. План реализации (детерминированные задачи)
 
-- [ ] **FE-007.1:** Добавить запуск окна в `maximized` / fullscreen-режиме (`ViewportBuilder::with_maximized(true)`) и горячую клавишу `F11` для переключения fullscreen.
-- [ ] **FE-007.2:** Реализовать `HttpPollSource` (HTTP GET/POST polling с `X-Auth-Token`, `gzip` и нормализацией внешнего JSON в `SnapshotEnvelope`) для профилей `Test` и `Prod`.
-- [ ] **FE-007.3:** Реализовать `TimelineBuffer` и режимы `Live` / `Pause` / `Rewind` (`-10`, `-1`, `+1`, `+10`, слайдер, кнопка `Go Live` и экспорт в `.jsonl`).
-- [ ] **FE-007.4:** Добавить панель переключения хостов (`Local` / `Test` / `Prod` / `File`) с редактируемыми `URL`, `Token`, `poll_ms` и кнопкой `Connect / Reconnect`.
-- [ ] **FE-007.5:** Добавить селектор мира (`Auto` / конкретный мир) и экран **`NO SIGNAL`** при отсутствии данных или несовпадении мира, с автоматическим подхватом при появлении сигнала.
-- [ ] **FE-007.6:** Написать unit-тесты на `TimelineBuffer` (Live/Pause/Rewind, лимит буфера, экспорт JSONL) и нормализацию `HttpPollSource`.
+- [x] **FE-007.1:** Добавить запуск окна в `maximized` / fullscreen-режиме (`ViewportBuilder::with_maximized(true)`) и горячую клавишу `F11` для переключения fullscreen.
+- [x] **FE-007.2:** Реализовать `HttpPollSource` (HTTP GET/POST polling с `X-Auth-Token`, `gzip` и нормализацией внешнего JSON в `SnapshotEnvelope`) для профилей `Test` и `Prod`.
+- [x] **FE-007.3:** Реализовать `TimelineBuffer` и режимы `Live` / `Pause` / `Rewind` (`-10`, `-1`, `+1`, `+10`, слайдер, кнопка `Go Live` и экспорт в `.jsonl`).
+- [x] **FE-007.4:** Добавить панель переключения хостов (`Local` / `Test` / `Prod` / `File`) с редактируемыми `URL`, `Token`, `poll_ms` и кнопкой `Connect / Reconnect`.
+- [x] **FE-007.5:** Добавить селектор мира (`Auto` / конкретный мир) и экран **`NO SIGNAL`** при отсутствии данных или несовпадении мира, с автоматическим подхватом при появлении сигнала.
+- [x] **FE-007.6:** Написать unit-тесты на `TimelineBuffer` (Live/Pause/Rewind, лимит буфера, экспорт JSONL) и нормализацию `HttpPollSource`.
 
 ---
 
