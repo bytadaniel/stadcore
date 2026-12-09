@@ -2,6 +2,7 @@
 
 use super::command_buffer::{CommandError, CommandPolicy, InputCommandBuffer};
 use super::state::{ArenaPhase, ArenaSnapshotEnvelope};
+use crate::recorder::SampleRecorder;
 use crate::world::{DynWorld, PlayerId, WorldError};
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
@@ -50,6 +51,7 @@ struct EngineInner {
     config: EngineConfig,
     buffer: Mutex<InputCommandBuffer>,
     state: RwLock<ArenaSnapshotEnvelope>,
+    recorder: RwLock<Option<SampleRecorder>>,
     notify_tx: watch::Sender<u64>,
 }
 
@@ -97,9 +99,22 @@ impl GameEngine {
                 config,
                 buffer: Mutex::new(buffer),
                 state: RwLock::new(envelope),
+                recorder: RwLock::new(None),
                 notify_tx,
             }),
         })
+    }
+
+    /// Подключает или отключает асинхронный писатель сэмплов.
+    pub fn set_recorder(&self, recorder: Option<SampleRecorder>) {
+        *self.inner.recorder.write() = recorder;
+    }
+
+    /// Публикует готовый снимок (используется в режиме `--replay`).
+    pub fn publish_replay_snapshot(&self, envelope: ArenaSnapshotEnvelope) {
+        let tick = envelope.tick;
+        *self.inner.state.write() = envelope;
+        let _ = self.inner.notify_tx.send(tick);
     }
 
     /// Возвращает текущую фазу арены.
@@ -195,9 +210,12 @@ impl GameEngine {
         let mut state = self.inner.state.write();
         state.phase = ArenaPhase::Finished;
         state.world_state = world_state;
-        state.summary = Some(summary);
+        state.summary = Some(summary.clone());
         let version = state.tick;
         drop(state);
+        if let Some(rec) = self.inner.recorder.read().as_ref() {
+            rec.record_summary(version, summary);
+        }
         let _ = self.inner.notify_tx.send(version);
         info!(tick = version, "Раунд завершён (Finished)");
         Ok(())
@@ -258,6 +276,12 @@ impl GameEngine {
         let next_tick = self.inner.state.read().tick + 1;
         let dt = self.inner.config.tick_ms as f64 / 1000.0;
         let commands = self.inner.buffer.lock().drain();
+        let recorder_guard = self.inner.recorder.read().clone();
+        let recorded_commands = if recorder_guard.is_some() {
+            Some(commands.clone())
+        } else {
+            None
+        };
 
         let (world_state, world_finished, summary) = {
             let mut world = self.inner.world.lock();
@@ -291,10 +315,21 @@ impl GameEngine {
         state.world_state = world_state;
         if finished {
             state.phase = ArenaPhase::Finished;
-            state.summary = final_summary;
+            state.summary = final_summary.clone();
         }
         let envelope = state.clone();
         drop(state);
+
+        if let Some(rec) = recorder_guard {
+            rec.record_tick(
+                next_tick,
+                recorded_commands.unwrap_or_default(),
+                envelope.clone(),
+            );
+            if let (true, Some(summary)) = (finished, final_summary) {
+                rec.record_summary(next_tick, summary);
+            }
+        }
 
         let _ = self.inner.notify_tx.send(next_tick);
         debug!(tick = next_tick, finished, "Шаг симуляции выполнен");

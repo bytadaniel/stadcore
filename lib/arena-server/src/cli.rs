@@ -14,6 +14,7 @@ pub struct ServerCliConfig {
     pub auto_start: bool,
     pub bind: SocketAddr,
     pub record_samples: Option<PathBuf>,
+    pub replay: Option<PathBuf>,
     pub list_games: bool,
 }
 
@@ -37,6 +38,7 @@ impl Default for ServerCliConfig {
             auto_start: false,
             bind: "0.0.0.0:8080".parse().expect("valid default socket addr"),
             record_samples: None,
+            replay: None,
             list_games: false,
         }
     }
@@ -76,6 +78,9 @@ impl ServerCliConfig {
         if let Some(v) = non_empty_env(&get_env, "ARENA_RECORD_SAMPLES") {
             cfg.record_samples = Some(PathBuf::from(v));
         }
+        if let Some(v) = non_empty_env(&get_env, "ARENA_REPLAY") {
+            cfg.replay = Some(PathBuf::from(v));
+        }
 
         let mut iter = args.into_iter();
         let _bin = iter.next();
@@ -111,6 +116,9 @@ impl ServerCliConfig {
                 "--record-samples" => {
                     cfg.record_samples =
                         Some(PathBuf::from(next_value(&mut iter, "--record-samples")?));
+                }
+                "--replay" => {
+                    cfg.replay = Some(PathBuf::from(next_value(&mut iter, "--replay")?));
                 }
                 other => {
                     return Err(CliError::InvalidArgument(format!(
@@ -182,6 +190,7 @@ arena-server — абстрактный сервер арены DatsEscape
   --auto-start             Запустить раунд сразу без ожидания в лобби (env: ARENA_AUTO_START)
   --bind <addr:port>       Адрес прослушивания HTTP/WS (env: ARENA_BIND, по умолчанию: 0.0.0.0:8080)
   --record-samples <dir>   Каталог записи сэмплов JSONL (env: ARENA_RECORD_SAMPLES)
+  --replay <file.jsonl>    Воспроизвести сэмпл в /stream/visualizer (env: ARENA_REPLAY)
   --list-games             Вывести список зарегистрированных миров и выйти
   -h, --help               Показать справку"
         .to_string()

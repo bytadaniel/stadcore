@@ -14,7 +14,7 @@ pub enum ArenaPhase {
 }
 
 /// Полный снимок состояния арены, публикуемый клиентам и наблюдателям.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArenaSnapshotEnvelope {
     pub phase: ArenaPhase,
     pub game: String,
