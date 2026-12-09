@@ -1,0 +1,26 @@
+services:
+  arena-server:
+    image: datsescape-arena-server:local
+    build:
+      context: .
+      dockerfile: lib/arena-server/Dockerfile
+    restart: unless-stopped
+    environment:
+      ARENA_GAME: ${ARENA_GAME:-echo}
+      ARENA_SEED: ${ARENA_SEED:-dev-seed}
+      ARENA_TICK_MS: ${ARENA_TICK_MS:-200}
+      ARENA_ROUND_SECONDS: ${ARENA_ROUND_SECONDS:-300}
+      ARENA_AUTO_START: ${ARENA_AUTO_START:-false}
+      ARENA_BIND: 0.0.0.0:8080
+      ARENA_WORLD_CONFIG: ${ARENA_WORLD_CONFIG:-}
+      ARENA_RECORD_SAMPLES: ${ARENA_RECORD_SAMPLES:-}
+    ports:
+      - "${ARENA_BIND_ADDRESS:-127.0.0.1}:${ARENA_HOST_PORT:-8080}:8080"
+    volumes:
+      - ./samples:/app/samples
+    networks:
+      - datsescape
+
+networks:
+  datsescape:
+    name: datsescape-net

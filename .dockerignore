@@ -1,0 +1,9 @@
+.git
+.gitignore
+.env
+**/target
+**/__pycache__
+**/*.py[cod]
+**/token.txt
+*.log
+samples/recordings
