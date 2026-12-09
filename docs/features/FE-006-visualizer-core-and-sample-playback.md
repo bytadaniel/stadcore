@@ -29,11 +29,11 @@ related_domain_records:
 
 ## 2. План реализации (детерминированные задачи)
 
-- [ ] **FE-006.1:** Инициализировать `lib/arena-visualizer/Cargo.toml` (независимый пакет, без зависимостей на `arena-server`).
-- [ ] **FE-006.2:** Выделить источник данных `StateSource` с двумя реализациями: `WebSocketSource` (живой сервер) и `SampleFileSource` (JSONL из `samples/`).
-- [ ] **FE-006.3:** Реализовать базовую `egui`-сцену: 2D-камера (pan/zoom), HUD (тик, фаза `Lobby`/`Running`/`Finished`, FPS/статус соединения), управление воспроизведением сэмпла (play/pause/scrub).
-- [ ] **FE-006.4:** Добавить абстрактный рендерер `WorldRenderer` (по умолчанию отображает `grid-demo` и `datsmagic-lite` или сырой JSON-инспектор, если игра неизвестна).
-- [ ] **FE-006.5:** Добавить скрипт `./scripts/run_visualizer.sh` и unit-тесты на парсинг/перемотку `SampleFileSource`.
+- [x] **FE-006.1:** Инициализировать `lib/arena-visualizer/Cargo.toml` (независимый пакет, без зависимостей на `arena-server`).
+- [x] **FE-006.2:** Выделить источник данных `StateSource` с двумя реализациями: `WebSocketSource` (живой сервер) и `SampleFileSource` (JSONL из `samples/`).
+- [x] **FE-006.3:** Реализовать базовую `egui`-сцену: 2D-камера (pan/zoom), HUD (тик, фаза `Lobby`/`Running`/`Finished`, FPS/статус соединения), управление воспроизведением сэмпла (play/pause/scrub).
+- [x] **FE-006.4:** Добавить абстрактный рендерер `WorldRenderer` (по умолчанию отображает `grid-demo` и `datsmagic-lite` или сырой JSON-инспектор, если игра неизвестна).
+- [x] **FE-006.5:** Добавить скрипт `./scripts/run_visualizer.sh` и unit-тесты на парсинг/перемотку `SampleFileSource`.
 
 ---
 
