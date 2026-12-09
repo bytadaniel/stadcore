@@ -39,12 +39,12 @@ related_domain_records:
 
 ## 3. План реализации (детерминированные задачи)
 
-- [ ] **FE-002.1:** Перенести и обобщить `InputCommandBuffer` под произвольный `serde_json::Value` с настраиваемой политикой повторных команд в одном тике.
-- [ ] **FE-002.2:** Реализовать `ArenaPhase` (`Lobby`, `Running`, `Finished`) и `ArenaSnapshotEnvelope` (`phase`, `game`, `seed`, `tick`, `world_state`, `summary`).
-- [ ] **FE-002.3:** Реализовать `GameEngine` с асинхронным циклом тиков (`tokio::time::interval`), поддержкой `--auto-start` и завершением раунда по `--round-seconds` или `DynWorld::is_round_finished()`.
-- [ ] **FE-002.4:** Добавить методы управления фазами (`start_round`, `stop_round`, `reset_round(seed)`) и канал `watch` для реактивной рассылки обновлений.
-- [ ] **FE-002.5:** Добавить поддержку детерминированного пошагового режима `step_once()` для быстрых unit/integration-тестов без реального ожидания таймера.
-- [ ] **FE-002.6:** Написать unit-тесты на переходы `Lobby → Running → Finished`, атомарность `InputCommandBuffer` и детектирование `tick overrun`.
+- [x] **FE-002.1:** Перенести и обобщить `InputCommandBuffer` под произвольный `serde_json::Value` с настраиваемой политикой повторных команд в одном тике.
+- [x] **FE-002.2:** Реализовать `ArenaPhase` (`Lobby`, `Running`, `Finished`) и `ArenaSnapshotEnvelope` (`phase`, `game`, `seed`, `tick`, `round_elapsed_ms`, `world_state`, `summary`).
+- [x] **FE-002.3:** Реализовать `GameEngine` с асинхронным циклом тиков (`tokio::time::interval`), поддержкой `--auto-start` и завершением раунда по `--round-seconds` или `DynWorld::is_round_finished()`.
+- [x] **FE-002.4:** Добавить методы управления фазами (`start_round`, `stop_round`, `reset_round(seed)`) и канал `watch` для реактивной рассылки обновлений.
+- [x] **FE-002.5:** Добавить поддержку детерминированного пошагового режима `step_once()` для быстрых unit/integration-тестов без реального ожидания таймера.
+- [x] **FE-002.6:** Написать unit-тесты на переходы `Lobby → Running → Finished`, атомарность `InputCommandBuffer` и детектирование `tick overrun`.
 
 ---
 

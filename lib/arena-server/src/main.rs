@@ -1,4 +1,5 @@
 use arena_server::cli::{CliError, ServerCliConfig};
+use arena_server::engine::{CommandPolicy, EngineConfig, GameEngine};
 use arena_server::registry::WorldRegistry;
 use serde_json::Value;
 use std::path::Path;
@@ -53,19 +54,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    world.init_json(config_json, &cli.seed)?;
+    world.init_json(config_json.clone(), &cli.seed)?;
+
+    let engine = GameEngine::new(
+        world,
+        cli.seed.clone(),
+        config_json,
+        EngineConfig {
+            tick_ms: cli.tick_ms,
+            round_seconds: cli.round_seconds,
+            auto_start: cli.auto_start,
+            command_policy: CommandPolicy::RejectDuplicate,
+        },
+    )?;
+
+    let loop_handle = engine.spawn_loop();
 
     info!(
-        game = world.game_id(),
+        game = %engine.snapshot().game,
+        phase = ?engine.phase(),
         seed = %cli.seed,
         tick_ms = cli.tick_ms,
         round_seconds = ?cli.round_seconds,
         auto_start = cli.auto_start,
         bind = %cli.bind,
-        "Мир инициализирован (каркас FE-001; ожидание сигнала завершения)"
+        "Ядро arena-server запущено (ожидание API-слоя FE-003 или сигнала завершения)"
     );
 
     tokio::signal::ctrl_c().await?;
     info!("Получен сигнал завершения, остановка arena-server");
+    loop_handle.abort();
     Ok(())
 }

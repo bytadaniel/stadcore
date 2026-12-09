@@ -3,5 +3,6 @@
 //! Абстрактный сервер арены на Rust с подключаемыми механиками миров.
 
 pub mod cli;
+pub mod engine;
 pub mod registry;
 pub mod world;
