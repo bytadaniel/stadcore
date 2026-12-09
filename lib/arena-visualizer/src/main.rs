@@ -42,6 +42,7 @@ struct MissionControlApp {
     camera: Camera2D,
     camera_initialized_for_game: Option<String>,
     is_fullscreen: bool,
+    local_rest_url: String,
     save_message: Option<String>,
 }
 
@@ -65,6 +66,7 @@ impl MissionControlApp {
             camera: Camera2D::default(),
             camera_initialized_for_game: None,
             is_fullscreen: false,
+            local_rest_url: "http://127.0.0.1:8080".to_string(),
             save_message: None,
         }
     }
@@ -363,6 +365,38 @@ impl eframe::App for MissionControlApp {
                         }
                         Err(err) => {
                             self.save_message = Some(format!("Ошибка сохранения: {err}"));
+                        }
+                    }
+                }
+                ui.label("Local:");
+                ui.add(egui::TextEdit::singleline(&mut self.local_rest_url).desired_width(150.0));
+                if ui.button("Fork to Local").clicked()
+                    && let Some(snap) = self.timeline.current().cloned()
+                {
+                    let endpoint = format!(
+                        "{}/api/v1/admin/restore",
+                        self.local_rest_url.trim_end_matches('/')
+                    );
+                    let payload = serde_json::json!({
+                        "world_state": snap.world_state,
+                        "tick": snap.tick,
+                        "seed": snap.seed,
+                        "auto_start": true
+                    });
+                    match reqwest::blocking::Client::new()
+                        .post(&endpoint)
+                        .json(&payload)
+                        .send()
+                    {
+                        Ok(resp) if resp.status().is_success() => {
+                            self.save_message =
+                                Some(format!("Fork тика {} -> {endpoint} OK", snap.tick));
+                        }
+                        Ok(resp) => {
+                            self.save_message = Some(format!("Fork ошибка HTTP {}", resp.status()));
+                        }
+                        Err(err) => {
+                            self.save_message = Some(format!("Fork ошибка: {err}"));
                         }
                     }
                 }

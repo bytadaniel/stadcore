@@ -28,6 +28,19 @@ pub struct ResetRequest {
     pub config: Option<Value>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct RestoreRequest {
+    pub world_state: Value,
+    pub tick: Option<u64>,
+    pub seed: Option<String>,
+    pub auto_start: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RollbackRequest {
+    pub tick: u64,
+}
+
 /// `GET /health` — состояние сервера, текущей игры и фазы раунда.
 pub async fn get_health(State(engine): State<GameEngine>) -> Json<HealthResponse> {
     let snap = engine.snapshot();
@@ -101,6 +114,26 @@ pub async fn post_admin_reset(
     let req = body.map(|Json(b)| b).unwrap_or_default();
     engine.reset_round(req.seed, req.config)?;
     let snap = engine.snapshot();
+    json_response(&headers, &snap)
+}
+
+/// `POST /api/v1/admin/restore` — инъекция внешнего снимка состояния в локальный мир.
+pub async fn post_admin_restore(
+    State(engine): State<GameEngine>,
+    headers: HeaderMap,
+    Json(req): Json<RestoreRequest>,
+) -> Result<Response, ApiError> {
+    let snap = engine.restore_state(req.world_state, req.tick, req.seed, req.auto_start)?;
+    json_response(&headers, &snap)
+}
+
+/// `POST /api/v1/admin/rollback` — откат локальной симуляции к сохранённому чекпоинту.
+pub async fn post_admin_rollback(
+    State(engine): State<GameEngine>,
+    headers: HeaderMap,
+    Json(req): Json<RollbackRequest>,
+) -> Result<Response, ApiError> {
+    let snap = engine.rollback_to_tick(req.tick)?;
     json_response(&headers, &snap)
 }
 

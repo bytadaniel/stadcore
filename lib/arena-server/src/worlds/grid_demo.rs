@@ -3,6 +3,7 @@
 use crate::primitives::SeededRng;
 use crate::world::{PlayerId, WorldError, WorldModule};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -45,7 +46,7 @@ pub struct GridPlayerState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GridDemoSnapshot {
-    pub game: &'static str,
+    pub game: String,
     pub seed: String,
     pub tick: u64,
     pub width: i32,
@@ -174,7 +175,7 @@ impl WorldModule for GridDemoWorld {
 
     fn snapshot(&self, _viewer: Option<&str>) -> Self::StateSnapshot {
         GridDemoSnapshot {
-            game: WorldModule::game_id(self),
+            game: WorldModule::game_id(self).to_string(),
             seed: self.seed.clone(),
             tick: self.tick,
             width: self.config.width,
@@ -202,5 +203,19 @@ impl WorldModule for GridDemoWorld {
             final_tick: self.tick,
             scores,
         }
+    }
+
+    fn restore_snapshot_json(&mut self, snapshot: Value) -> Result<(), WorldError> {
+        let snap: GridDemoSnapshot = serde_json::from_value(snapshot).map_err(|e| {
+            WorldError::InvalidConfig(format!("некорректный снимок grid-demo: {e}"))
+        })?;
+        self.seed = snap.seed;
+        self.tick = snap.tick;
+        self.config.width = snap.width.max(1);
+        self.config.height = snap.height.max(1);
+        self.players = snap.players;
+        self.targets = snap.targets;
+        self.rng = SeededRng::from_seed(&format!("{}:{}", self.seed, self.tick));
+        Ok(())
     }
 }

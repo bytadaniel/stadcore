@@ -56,12 +56,12 @@ related_domain_records:
 
 ## 3. План реализации (детерминированные задачи)
 
-- [ ] **FE-008.1:** Добавить `restore_from_snapshot` в `WorldModule` и `restore_snapshot_json` в `DynWorld` (с дефолтной ошибкой «не поддерживается»).
-- [ ] **FE-008.2:** Реализовать `restore_from_snapshot` в `grid-demo` и `datsmagic-lite`.
-- [ ] **FE-008.3:** Добавить в `GameEngine` кольцевой буфер чекпоинтов, методы `restore_state(...)` и `rollback_to_tick(tick)`.
-- [ ] **FE-008.4:** Добавить эндпоинты `POST /api/v1/admin/restore` и `POST /api/v1/admin/rollback` в `arena-server::api`.
-- [ ] **FE-008.5:** Написать интеграционные тесты: прогон 5 тиков → rollback на тик 2 → другой набор команд; и restore снапшота из внешнего JSON.
-- [ ] **FE-008.6:** Добавить в `arena-visualizer` кнопку «Fork to Local» (отправка выбранного кадра с таймлайна в локальный сервер).
+- [x] **FE-008.1:** Добавить `restore_from_snapshot` в `WorldModule` и `restore_snapshot_json` в `DynWorld` (с дефолтной ошибкой «не поддерживается»).
+- [x] **FE-008.2:** Реализовать `restore_from_snapshot` в `grid-demo` и `datsmagic-lite`.
+- [x] **FE-008.3:** Добавить в `GameEngine` кольцевой буфер чекпоинтов, методы `restore_state(...)` и `rollback_to_tick(tick)`.
+- [x] **FE-008.4:** Добавить эндпоинты `POST /api/v1/admin/restore` и `POST /api/v1/admin/rollback` в `arena-server::api`.
+- [x] **FE-008.5:** Написать интеграционные тесты: прогон 5 тиков → rollback на тик 2 → другой набор команд; и restore снапшота из внешнего JSON.
+- [x] **FE-008.6:** Добавить в `arena-visualizer` кнопку «Fork to Local» (отправка выбранного кадра с таймлайна в локальный сервер).
 
 ---
 

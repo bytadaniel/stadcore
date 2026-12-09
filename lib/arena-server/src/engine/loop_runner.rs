@@ -6,6 +6,7 @@ use crate::recorder::SampleRecorder;
 use crate::world::{DynWorld, PlayerId, WorldError};
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -40,9 +41,14 @@ pub enum EngineError {
     #[error("недопустимый переход фазы из {from:?} в {to:?}")]
     InvalidPhaseTransition { from: ArenaPhase, to: ArenaPhase },
 
+    #[error("чекпоинт для тика {0} не найден")]
+    CheckpointNotFound(u64),
+
     #[error("ошибка мира: {0}")]
     World(#[from] WorldError),
 }
+
+const MAX_CHECKPOINTS: usize = 2000;
 
 struct EngineInner {
     world: Mutex<Box<dyn DynWorld>>,
@@ -51,6 +57,7 @@ struct EngineInner {
     config: EngineConfig,
     buffer: Mutex<InputCommandBuffer>,
     state: RwLock<ArenaSnapshotEnvelope>,
+    checkpoints: Mutex<VecDeque<(u64, Value)>>,
     recorder: RwLock<Option<SampleRecorder>>,
     notify_tx: watch::Sender<u64>,
 }
@@ -90,6 +97,8 @@ impl GameEngine {
 
         let (notify_tx, _rx) = watch::channel(0_u64);
         let buffer = InputCommandBuffer::new(config.command_policy);
+        let mut checkpoints = VecDeque::new();
+        checkpoints.push_back((0, envelope.world_state.clone()));
 
         Ok(Self {
             inner: Arc::new(EngineInner {
@@ -99,6 +108,7 @@ impl GameEngine {
                 config,
                 buffer: Mutex::new(buffer),
                 state: RwLock::new(envelope),
+                checkpoints: Mutex::new(checkpoints),
                 recorder: RwLock::new(None),
                 notify_tx,
             }),
@@ -256,13 +266,112 @@ impl GameEngine {
         state.seed = seed;
         state.tick = 0;
         state.round_elapsed_ms = 0;
-        state.world_state = world_state;
+        state.world_state = world_state.clone();
         state.summary = None;
         drop(state);
+
+        let mut cps = self.inner.checkpoints.lock();
+        cps.clear();
+        cps.push_back((0, world_state));
+        drop(cps);
 
         let _ = self.inner.notify_tx.send(0);
         info!(phase = ?next_phase, "Раунд сброшен");
         Ok(())
+    }
+
+    /// Восстанавливает состояние мира из внешнего снимка (например, с Test/Prod).
+    pub fn restore_state(
+        &self,
+        world_state: Value,
+        tick: Option<u64>,
+        seed: Option<String>,
+        auto_start: Option<bool>,
+    ) -> Result<ArenaSnapshotEnvelope, EngineError> {
+        if let Some(ref s) = seed {
+            *self.inner.seed.write() = s.clone();
+        }
+        self.inner.buffer.lock().clear();
+
+        let restored_snapshot = {
+            let mut world = self.inner.world.lock();
+            world.restore_snapshot_json(world_state)?;
+            world.snapshot_json(None)?
+        };
+
+        let target_tick = tick.unwrap_or(0);
+        let start_immediately = auto_start.unwrap_or(self.inner.config.auto_start);
+        let next_phase = if start_immediately {
+            ArenaPhase::Running
+        } else {
+            ArenaPhase::Lobby
+        };
+
+        let mut state = self.inner.state.write();
+        state.phase = next_phase;
+        if let Some(s) = seed {
+            state.seed = s;
+        }
+        state.tick = target_tick;
+        state.round_elapsed_ms = target_tick.saturating_mul(self.inner.config.tick_ms);
+        state.world_state = restored_snapshot.clone();
+        state.summary = None;
+        let envelope = state.clone();
+        drop(state);
+
+        let mut cps = self.inner.checkpoints.lock();
+        cps.clear();
+        cps.push_back((target_tick, restored_snapshot));
+        drop(cps);
+
+        let _ = self.inner.notify_tx.send(target_tick);
+        info!(tick = target_tick, phase = ?next_phase, "Состояние мира восстановлено из снимка");
+        Ok(envelope)
+    }
+
+    /// Откатывает локальную симуляцию к сохранённому чекпоинту тика `target_tick`.
+    pub fn rollback_to_tick(&self, target_tick: u64) -> Result<ArenaSnapshotEnvelope, EngineError> {
+        let cp_state = {
+            let cps = self.inner.checkpoints.lock();
+            cps.iter()
+                .find(|(t, _)| *t == target_tick)
+                .map(|(_, v)| v.clone())
+                .ok_or(EngineError::CheckpointNotFound(target_tick))?
+        };
+
+        self.inner.buffer.lock().clear();
+
+        let restored_snapshot = {
+            let mut world = self.inner.world.lock();
+            world.restore_snapshot_json(cp_state)?;
+            world.snapshot_json(None)?
+        };
+
+        {
+            let mut cps = self.inner.checkpoints.lock();
+            while let Some((last_t, _)) = cps.back() {
+                if *last_t > target_tick {
+                    cps.pop_back();
+                } else {
+                    break;
+                }
+            }
+        }
+
+        let mut state = self.inner.state.write();
+        if state.phase == ArenaPhase::Finished {
+            state.phase = ArenaPhase::Running;
+        }
+        state.tick = target_tick;
+        state.round_elapsed_ms = target_tick.saturating_mul(self.inner.config.tick_ms);
+        state.world_state = restored_snapshot;
+        state.summary = None;
+        let envelope = state.clone();
+        drop(state);
+
+        let _ = self.inner.notify_tx.send(target_tick);
+        info!(tick = target_tick, "Выполнен откат к чекпоинту");
+        Ok(envelope)
     }
 
     /// Выполняет ровно один детерминированный шаг симуляции.
@@ -312,13 +421,21 @@ impl GameEngine {
         let mut state = self.inner.state.write();
         state.tick = next_tick;
         state.round_elapsed_ms = elapsed_ms;
-        state.world_state = world_state;
+        state.world_state = world_state.clone();
         if finished {
             state.phase = ArenaPhase::Finished;
             state.summary = final_summary.clone();
         }
         let envelope = state.clone();
         drop(state);
+
+        {
+            let mut cps = self.inner.checkpoints.lock();
+            if cps.len() >= MAX_CHECKPOINTS {
+                cps.pop_front();
+            }
+            cps.push_back((next_tick, world_state));
+        }
 
         if let Some(rec) = recorder_guard {
             rec.record_tick(

@@ -3,6 +3,7 @@
 use crate::primitives::{SeededRng, Vec2};
 use crate::world::{PlayerId, WorldError, WorldModule};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -48,7 +49,7 @@ pub struct CarpetLiteState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatsMagicLiteSnapshot {
-    pub game: &'static str,
+    pub game: String,
     pub seed: String,
     pub tick: u64,
     pub width: f64,
@@ -202,7 +203,7 @@ impl WorldModule for DatsMagicLiteWorld {
 
     fn snapshot(&self, _viewer: Option<&str>) -> Self::StateSnapshot {
         DatsMagicLiteSnapshot {
-            game: WorldModule::game_id(self),
+            game: WorldModule::game_id(self).to_string(),
             seed: self.seed.clone(),
             tick: self.tick,
             width: self.config.width,
@@ -230,5 +231,19 @@ impl WorldModule for DatsMagicLiteWorld {
             final_tick: self.tick,
             scores,
         }
+    }
+
+    fn restore_snapshot_json(&mut self, snapshot: Value) -> Result<(), WorldError> {
+        let snap: DatsMagicLiteSnapshot = serde_json::from_value(snapshot).map_err(|e| {
+            WorldError::InvalidConfig(format!("некорректный снимок datsmagic-lite: {e}"))
+        })?;
+        self.seed = snap.seed;
+        self.tick = snap.tick;
+        self.config.width = snap.width.max(1.0);
+        self.config.height = snap.height.max(1.0);
+        self.players = snap.players;
+        self.coins = snap.coins;
+        self.rng = SeededRng::from_seed(&format!("{}:{}", self.seed, self.tick));
+        Ok(())
     }
 }

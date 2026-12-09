@@ -62,6 +62,11 @@ pub fn create_api_router(engine: GameEngine, api_config: ApiConfig) -> Router {
         .route("/api/v1/admin/start", post(handlers::post_admin_start))
         .route("/api/v1/admin/stop", post(handlers::post_admin_stop))
         .route("/api/v1/admin/reset", post(handlers::post_admin_reset))
+        .route("/api/v1/admin/restore", post(handlers::post_admin_restore))
+        .route(
+            "/api/v1/admin/rollback",
+            post(handlers::post_admin_rollback),
+        )
         .route("/stream/visualizer", get(handlers::ws_visualizer))
         .merge(protected_player_routes)
         .with_state(engine)

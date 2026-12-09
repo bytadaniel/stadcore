@@ -72,6 +72,13 @@ pub trait WorldModule: Send + Sync {
 
     /// Итоговые метрики раунда.
     fn summary(&self) -> Self::RoundSummary;
+
+    /// Опциональное восстановление состояния мира из JSON-снимка (для `restore`/`rollback`).
+    fn restore_snapshot_json(&mut self, _snapshot: Value) -> Result<(), WorldError> {
+        Err(WorldError::Internal(
+            "restore_from_snapshot не поддерживается этим миром".to_string(),
+        ))
+    }
 }
 
 /// Object-safe интерфейс мира для ядра сервера и сетевого слоя.
@@ -96,6 +103,8 @@ pub trait DynWorld: Send + Sync {
     fn is_round_finished(&self) -> bool;
 
     fn summary_json(&self) -> Result<Value, WorldError>;
+
+    fn restore_snapshot_json(&mut self, snapshot: Value) -> Result<(), WorldError>;
 }
 
 impl<T: WorldModule> DynWorld for T {
@@ -145,6 +154,10 @@ impl<T: WorldModule> DynWorld for T {
 
     fn summary_json(&self) -> Result<Value, WorldError> {
         Ok(serde_json::to_value(self.summary())?)
+    }
+
+    fn restore_snapshot_json(&mut self, snapshot: Value) -> Result<(), WorldError> {
+        WorldModule::restore_snapshot_json(self, snapshot)
     }
 }
 

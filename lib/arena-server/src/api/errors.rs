@@ -57,6 +57,7 @@ impl From<EngineError> for ApiError {
     fn from(err: EngineError) -> Self {
         match err {
             EngineError::InvalidPhaseTransition { .. } => ApiError::Conflict(err.to_string()),
+            EngineError::CheckpointNotFound(_) => ApiError::BadRequest(err.to_string()),
             EngineError::World(w) => ApiError::BadRequest(w.to_string()),
         }
     }
