@@ -3,6 +3,7 @@
 //! Позволяет переключать активную механику через `--game <id>`.
 
 use crate::world::{DynWorld, EchoWorld};
+use crate::worlds::{DatsMagicLiteWorld, GridDemoWorld};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -36,6 +37,12 @@ impl WorldRegistry {
         registry
             .register("echo", || Box::new(EchoWorld::default()))
             .expect("встроенный мир echo не должен дублироваться");
+        registry
+            .register("grid-demo", || Box::new(GridDemoWorld::default()))
+            .expect("встроенный мир grid-demo не должен дублироваться");
+        registry
+            .register("datsmagic-lite", || Box::new(DatsMagicLiteWorld::default()))
+            .expect("встроенный мир datsmagic-lite не должен дублироваться");
         registry
     }
 
