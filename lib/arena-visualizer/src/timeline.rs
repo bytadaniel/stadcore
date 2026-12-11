@@ -51,6 +51,10 @@ impl TimelineBuffer {
         self.cursor
     }
 
+    pub fn frames(&self) -> &VecDeque<SnapshotEnvelope> {
+        &self.frames
+    }
+
     pub fn mode(&self) -> TimeMode {
         self.mode
     }

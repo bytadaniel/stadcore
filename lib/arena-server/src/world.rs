@@ -73,6 +73,24 @@ pub trait WorldModule: Send + Sync {
     /// Итоговые метрики раунда.
     fn summary(&self) -> Self::RoundSummary;
 
+    /// Validate before queueing, while holding the same world lock as a step.
+    fn validate_command(
+        &self,
+        _player_id: &str,
+        _command: &Self::Command,
+    ) -> Result<(), WorldError> {
+        Ok(())
+    }
+
+    /// Optional recommended (tick count, round duration in milliseconds).
+    fn round_clock(&self) -> Option<(u64, u64)> {
+        None
+    }
+
+    fn player_logs(&self, _player_id: &str) -> Value {
+        serde_json::json!([])
+    }
+
     /// Опциональное восстановление состояния мира из JSON-снимка (для `restore`/`rollback`).
     fn restore_snapshot_json(&mut self, _snapshot: Value) -> Result<(), WorldError> {
         Err(WorldError::Internal(
@@ -104,10 +122,26 @@ pub trait DynWorld: Send + Sync {
 
     fn summary_json(&self) -> Result<Value, WorldError>;
 
+    fn validate_command_json(&self, player_id: &str, command: &Value) -> Result<(), WorldError>;
+    fn round_clock(&self) -> Option<(u64, u64)>;
+    fn player_logs(&self, player_id: &str) -> Value;
+
     fn restore_snapshot_json(&mut self, snapshot: Value) -> Result<(), WorldError>;
 }
 
 impl<T: WorldModule> DynWorld for T {
+    fn validate_command_json(&self, player_id: &str, command: &Value) -> Result<(), WorldError> {
+        let typed = serde_json::from_value::<T::Command>(command.clone())
+            .map_err(|e| WorldError::InvalidCommand(e.to_string()))?;
+        WorldModule::validate_command(self, player_id, &typed)
+    }
+
+    fn round_clock(&self) -> Option<(u64, u64)> {
+        WorldModule::round_clock(self)
+    }
+    fn player_logs(&self, player_id: &str) -> Value {
+        WorldModule::player_logs(self, player_id)
+    }
     fn game_id(&self) -> &'static str {
         WorldModule::game_id(self)
     }

@@ -61,6 +61,8 @@ struct EngineInner {
     recorder: RwLock<Option<SampleRecorder>>,
     notify_tx: watch::Sender<u64>,
     last_step_at: RwLock<tokio::time::Instant>,
+    round_clock: RwLock<Option<(u64, u64)>>,
+    started_unix: RwLock<u64>,
 }
 
 /// Потокобезопасное ядро арены, управляющее фазами раунда, буфером команд и тиками.
@@ -113,6 +115,8 @@ impl GameEngine {
                 recorder: RwLock::new(None),
                 notify_tx,
                 last_step_at: RwLock::new(tokio::time::Instant::now()),
+                round_clock: RwLock::new(None),
+                started_unix: RwLock::new(crate::primitives::time::unix_now()),
             }),
         })
     }
@@ -133,6 +137,9 @@ impl GameEngine {
     pub fn phase(&self) -> ArenaPhase {
         self.inner.state.read().phase
     }
+    pub fn game_id(&self) -> String {
+        self.inner.state.read().game.clone()
+    }
 
     /// Возвращает конфигурацию движка.
     pub fn config(&self) -> &EngineConfig {
@@ -147,7 +154,45 @@ impl GameEngine {
     /// Возвращает оставшееся время текущего тика (мс).
     pub fn tick_remain_ms(&self) -> u64 {
         let elapsed = self.inner.last_step_at.read().elapsed().as_millis() as u64;
-        self.inner.config.tick_ms.saturating_sub(elapsed)
+        ((self.tick_seconds() * 1000.0).ceil() as u64).saturating_sub(elapsed)
+    }
+
+    pub fn configure_round_clock(&self, ticks: u64, duration_ms: u64) {
+        assert!(ticks > 0 && duration_ms > 0);
+        *self.inner.round_clock.write() = Some((ticks, duration_ms));
+    }
+
+    pub fn tick_seconds(&self) -> f64 {
+        self.inner
+            .round_clock
+            .read()
+            .map(|(ticks, ms)| ms as f64 / ticks as f64 / 1000.0)
+            .unwrap_or(self.inner.config.tick_ms as f64 / 1000.0)
+    }
+
+    fn elapsed_at_tick(&self, tick: u64) -> u64 {
+        self.inner
+            .round_clock
+            .read()
+            .map(|(ticks, ms)| (tick as u128 * ms as u128 / ticks as u128) as u64)
+            .unwrap_or_else(|| tick.saturating_mul(self.inner.config.tick_ms))
+    }
+
+    pub fn round_started_unix(&self) -> u64 {
+        *self.inner.started_unix.read()
+    }
+    pub fn round_duration_ms(&self) -> u64 {
+        self.inner
+            .round_clock
+            .read()
+            .map(|(_, ms)| ms)
+            .unwrap_or(self.inner.config.round_seconds.unwrap_or(3600) * 1000)
+    }
+    pub fn player_logs(&self, player_id: &str) -> Value {
+        self.inner.world.lock().player_logs(player_id)
+    }
+    pub fn world_summary(&self) -> Result<Value, EngineError> {
+        Ok(self.inner.world.lock().summary_json()?)
     }
 
     /// Возвращает персонализированный снимок мира для конкретного `viewer` (с подстановкой `tickRemainMs`).
@@ -158,6 +203,19 @@ impl GameEngine {
                 obj.insert(
                     "tickRemainMs".to_string(),
                     Value::from(self.tick_remain_ms()),
+                );
+            }
+            if obj.contains_key("nextTurnIn") {
+                let remain = (self.tick_seconds()
+                    - self.inner.last_step_at.read().elapsed().as_secs_f64())
+                .max(0.0);
+                obj.insert(
+                    "nextTurnIn".into(),
+                    Value::from(if self.phase() == ArenaPhase::Finished {
+                        0.0
+                    } else {
+                        remain
+                    }),
                 );
             }
         }
@@ -171,11 +229,9 @@ impl GameEngine {
 
     /// Регистрирует игрока в мире и обновляет снимок состояния.
     pub fn join_player(&self, player_id: &str) -> Result<(), EngineError> {
-        let world_state = {
-            let mut world = self.inner.world.lock();
-            world.on_player_join(player_id)?;
-            world.snapshot_json(None)?
-        };
+        let mut world = self.inner.world.lock();
+        world.on_player_join(player_id)?;
+        let world_state = world.snapshot_json(None)?;
         let mut state = self.inner.state.write();
         state.world_state = world_state;
         let version = state.tick;
@@ -186,11 +242,9 @@ impl GameEngine {
 
     /// Удаляет игрока из мира и обновляет снимок состояния.
     pub fn leave_player(&self, player_id: &str) -> Result<(), EngineError> {
-        let world_state = {
-            let mut world = self.inner.world.lock();
-            world.on_player_leave(player_id)?;
-            world.snapshot_json(None)?
-        };
+        let mut world = self.inner.world.lock();
+        world.on_player_leave(player_id)?;
+        let world_state = world.snapshot_json(None)?;
         let mut state = self.inner.state.write();
         state.world_state = world_state;
         let version = state.tick;
@@ -201,9 +255,18 @@ impl GameEngine {
 
     /// Регистрирует команду игрока в буфер текущего тика (только в фазе `Running`).
     pub fn submit_command(&self, player_id: PlayerId, command: Value) -> Result<(), CommandError> {
+        let world = self.inner.world.lock();
         if self.phase() != ArenaPhase::Running {
             return Err(CommandError::RoundNotRunning);
         }
+        world
+            .validate_command_json(&player_id, &command)
+            .map_err(|e| {
+                CommandError::InvalidCommand(match e {
+                    WorldError::InvalidCommand(s) => s,
+                    other => other.to_string(),
+                })
+            })?;
         self.inner.buffer.lock().register(player_id, command)
     }
 
@@ -217,6 +280,8 @@ impl GameEngine {
             });
         }
         state.phase = ArenaPhase::Running;
+        *self.inner.last_step_at.write() = tokio::time::Instant::now();
+        *self.inner.started_unix.write() = crate::primitives::time::unix_now();
         let version = state.tick;
         drop(state);
         let _ = self.inner.notify_tx.send(version);
@@ -267,6 +332,8 @@ impl GameEngine {
         }
 
         let seed = self.inner.seed.read().clone();
+        *self.inner.last_step_at.write() = tokio::time::Instant::now();
+        *self.inner.started_unix.write() = crate::primitives::time::unix_now();
         let config_json = self.inner.world_config.read().clone();
 
         self.inner.buffer.lock().clear();
@@ -335,7 +402,7 @@ impl GameEngine {
             state.seed = s;
         }
         state.tick = target_tick;
-        state.round_elapsed_ms = target_tick.saturating_mul(self.inner.config.tick_ms);
+        state.round_elapsed_ms = self.elapsed_at_tick(target_tick);
         state.world_state = restored_snapshot.clone();
         state.summary = None;
         let envelope = state.clone();
@@ -385,7 +452,7 @@ impl GameEngine {
             state.phase = ArenaPhase::Running;
         }
         state.tick = target_tick;
-        state.round_elapsed_ms = target_tick.saturating_mul(self.inner.config.tick_ms);
+        state.round_elapsed_ms = self.elapsed_at_tick(target_tick);
         state.world_state = restored_snapshot;
         state.summary = None;
         let envelope = state.clone();
@@ -400,12 +467,13 @@ impl GameEngine {
     ///
     /// Используется как тактовым генератором, так и в быстрых unit/integration-тестах.
     pub fn step_once(&self) -> Result<ArenaSnapshotEnvelope, EngineError> {
+        let mut world = self.inner.world.lock();
         if self.phase() != ArenaPhase::Running {
             return Ok(self.snapshot());
         }
 
         let next_tick = self.inner.state.read().tick + 1;
-        let dt = self.inner.config.tick_ms as f64 / 1000.0;
+        let dt = self.tick_seconds();
         let commands = self.inner.buffer.lock().drain();
         let recorder_guard = self.inner.recorder.read().clone();
         let recorded_commands = if recorder_guard.is_some() {
@@ -415,7 +483,6 @@ impl GameEngine {
         };
 
         let (world_state, world_finished, summary) = {
-            let mut world = self.inner.world.lock();
             world.step_json(next_tick, &commands, dt)?;
             let world_finished = world.is_round_finished();
             let snapshot = world.snapshot_json(None)?;
@@ -427,7 +494,7 @@ impl GameEngine {
             (snapshot, world_finished, summary)
         };
 
-        let elapsed_ms = next_tick.saturating_mul(self.inner.config.tick_ms);
+        let elapsed_ms = self.elapsed_at_tick(next_tick);
         let time_finished = self
             .inner
             .config
@@ -437,7 +504,7 @@ impl GameEngine {
         let mut final_summary = summary;
         let finished = world_finished || time_finished;
         if finished && final_summary.is_none() {
-            final_summary = Some(self.inner.world.lock().summary_json()?);
+            final_summary = Some(world.summary_json()?);
         }
 
         let mut state = self.inner.state.write();
@@ -479,7 +546,7 @@ impl GameEngine {
     /// Запускает фоновую задачу тактового генератора тиков.
     pub fn spawn_loop(&self) -> JoinHandle<()> {
         let engine = self.clone();
-        let tick_duration = Duration::from_millis(engine.inner.config.tick_ms);
+        let tick_duration = Duration::from_secs_f64(engine.tick_seconds());
 
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(tick_duration);

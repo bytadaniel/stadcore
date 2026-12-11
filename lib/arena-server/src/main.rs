@@ -64,6 +64,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     world.init_json(config_json.clone(), &cli.seed)?;
+    let world_clock = world.round_clock();
+    let explicit_tick = std::env::var("ARENA_TICK_MS").is_ok_and(|s| !s.trim().is_empty())
+        || std::env::args().any(|arg| arg == "--tick-ms");
 
     let engine = GameEngine::new(
         world,
@@ -76,13 +79,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             command_policy: CommandPolicy::RejectDuplicate,
         },
     )?;
+    if let Some((ticks, duration_ms)) = world_clock {
+        engine.configure_round_clock(
+            ticks,
+            if explicit_tick {
+                ticks * cli.tick_ms
+            } else {
+                cli.round_seconds.map(|s| s * 1000).unwrap_or(duration_ms)
+            },
+        );
+    }
 
     if let Some(samples_dir) = cli.record_samples.as_deref() {
         let recorder = SampleRecorder::start(
             samples_dir,
             &engine.snapshot().game,
             &cli.seed,
-            cli.tick_ms,
+            (engine.tick_seconds() * 1000.0).round() as u64,
             config_json,
         )?;
         engine.set_recorder(Some(recorder));
@@ -96,7 +109,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         game = %engine.snapshot().game,
         phase = ?engine.phase(),
         seed = %cli.seed,
-        tick_ms = cli.tick_ms,
+        tick_seconds = engine.tick_seconds(),
         round_seconds = ?cli.round_seconds,
         auto_start = cli.auto_start,
         bind = %cli.bind,

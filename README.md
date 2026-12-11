@@ -9,11 +9,62 @@ lib/arena-server/       Абстрактный сервер арены на Rust
 lib/arena-visualizer/   Независимый нативный визуализатор (Rust / egui) для WS и сэмплов
 docs/                   Спецификации (SDD): ADR, DR-*, FE-*
 scripts/                Скрипты локального запуска
+console/                Консоль и боты (отдельный подмодуль)
 samples/                Сэмплы состояния мира (.jsonl)
 docker-compose.yaml     Запуск arena-server в контейнере
 ```
 
 ## Быстрый старт (локально)
+
+### StadEscape — локальная версия DatsEscape
+
+Профиль `stadescape`: карта 900×900, 900 ходов за 20 минут, лабиринт,
+спавны, ловушки, ресурсы, бой и обзор. [Контракт и ограничения](docs/features/FE-016-datsescape-compatible-local-server.md),
+[сохранённая OpenAPI-схема](docs/contracts/datsescape-openapi.yml).
+
+Запусти сервер и в другом терминале бота:
+
+```bash
+bash scripts/run_stadescape_game.sh
+bash scripts/run_stadescape_bot.sh
+```
+
+Адрес сервера — `http://127.0.0.1:8081`. Новый раунд запускается перезапуском
+или `POST /api/v1/admin/reset`. Seed: `STADESCAPE_SEED`; ускорение:
+`ARENA_TICK_MS`. Оставь `ARENA_TICK_MS` пустым для 900 ходов / 1200 секунд.
+Серверные сэмплы и записи бота разделены: `logs/stadescape/server/`
+и `logs/stadescape/bot/`. Оригинальные логи DatsEscape не затрагиваются.
+
+В консоли вручную создай world со slug `stadescape` и `script_path`
+`console/bots/datsescape/bot.py`, затем отдельный host локального сервера.
+Для ботов в Docker host — `http://host.docker.internal:8081`, для процессов
+на хосте — `http://127.0.0.1:8081`. При необходимости разрешить доступ
+контейнеров к нативному серверу задай `STADESCAPE_BIND=0.0.0.0:8081`.
+Ядро консоли не создаёт этот мир и не подменяет его slug.
+У Image визуализатора укажи Entrypoint
+`console/visualizers/datsescape/visualizer.py` и Extra Arguments
+`--logs-dir logs/stadescape`. Для dashboard и scheduler также нужен явный
+Entrypoint существующей реализации DatsEscape —
+[настройка сервисов для нового мира](console/README.md#сервисы-для-мира-с-произвольным-slug).
+
+Каждый новый токен регистрирует отдельную команду при первом `GET /api/arena`.
+Противники появляются при подключении других клиентов. Второй бот с
+отдельными токеном и каталогом логов:
+
+```bash
+STADESCAPE_TOKEN=opponent \
+STADESCAPE_BOT_OUTPUT=logs/stadescape/opponent/record.jsonl \
+  bash scripts/run_stadescape_bot.sh
+```
+
+Проверки совместимости запускают два планировщика на полный раунд или
+настоящий `bot.py` через временный HTTP-сервер:
+
+```bash
+cargo build --offline --manifest-path lib/arena-server/Cargo.toml --bins
+python3 scripts/verify_stadescape.py headless
+python3 scripts/verify_stadescape.py http
+```
 
 ### 1. Запуск `arena-server`
 
@@ -96,7 +147,12 @@ cp .env.example .env
 ARENA_GAME=grid-demo ARENA_SEED=docker-seed ARENA_AUTO_START=true docker compose up --build
 ```
 
-API будет доступно на `http://127.0.0.1:8080`, а каталог `./samples` монтируется в `/app/samples`.
+API будет доступно на `http://127.0.0.1:8081`. Каталоги `./samples` и `./logs`
+монтируются в контейнер. По умолчанию Compose запускает `stadescape`;
+`ARENA_GAME` позволяет выбрать другой встроенный мир.
+В существующем `.env` для локального профиля укажи `ARENA_GAME=stadescape`,
+`ARENA_ROUND_SECONDS=1200` и очисти `ARENA_TICK_MS`, если там осталось
+старое значение `1000` или `200`.
 
 ## Проверки
 

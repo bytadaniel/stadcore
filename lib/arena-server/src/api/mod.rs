@@ -35,11 +35,17 @@ impl Default for ApiConfig {
 
 /// Конструирует маршрутизатор Axum с auth/rate-limit middleware, gzip и WS.
 pub fn create_api_router(engine: GameEngine, api_config: ApiConfig) -> Router {
-    let limiter = TokenRateLimiter::new(api_config.rate_limit_per_sec);
+    let datsescape = engine.snapshot().game == "stadescape";
+    let limiter = TokenRateLimiter::new(if datsescape {
+        3
+    } else {
+        api_config.rate_limit_per_sec
+    });
 
     let mut protected_player_routes = Router::new()
         .route("/api/v1/lobby/join", post(handlers::post_lobby_join))
         .route("/api/v1/move", post(handlers::post_move))
+        .route("/api/arena", get(handlers::get_datsescape_arena))
         .route("/api/move", post(handlers::post_snake3d_move))
         .route("/api/rounds", get(handlers::get_snake3d_rounds))
         .route("/api/logs", get(handlers::get_snake3d_logs))
@@ -57,8 +63,15 @@ pub fn create_api_router(engine: GameEngine, api_config: ApiConfig) -> Router {
         }
     }
 
-    let protected_player_routes = protected_player_routes
-        .route_layer(from_fn_with_state(limiter, auth_and_rate_limit_middleware));
+    let protected_player_routes = if datsescape {
+        protected_player_routes.route_layer(from_fn_with_state(
+            limiter,
+            middleware::datsescape_auth_and_rate_limit,
+        ))
+    } else {
+        protected_player_routes
+            .route_layer(from_fn_with_state(limiter, auth_and_rate_limit_middleware))
+    };
 
     Router::new()
         .route("/health", get(handlers::get_health))

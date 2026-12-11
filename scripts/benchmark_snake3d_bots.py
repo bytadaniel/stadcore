@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-SNAKE3D_BOT_DIR = ROOT_DIR / "bots" / "snake3d"
+SNAKE3D_BOT_DIR = ROOT_DIR / "console" / "bots" / "snake3d"
 if str(SNAKE3D_BOT_DIR) not in sys.path:
     sys.path.insert(0, str(SNAKE3D_BOT_DIR))
 

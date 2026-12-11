@@ -3,6 +3,7 @@ use arena_visualizer::renderer::{Camera2D, render_no_signal};
 use arena_visualizer::source::{
     HostKind, HostProfile, HttpPollSource, JsonlAppendWriter, RemoteSourceMode, SampleFileSource,
     SampleTailSource, SnapshotEnvelope, SourceStatus, StateSource, WebSocketSource,
+    scan_jsonl_files,
 };
 use arena_visualizer::timeline::{TimeMode, TimelineBuffer};
 use eframe::egui;
@@ -148,21 +149,31 @@ impl MissionControlApp {
                     Arc::clone(&self.registry),
                 )),
             },
-            HostKind::SampleFile => {
-                match SampleFileSource::from_file(PathBuf::from(&profile.sample_path).as_path()) {
-                    Ok(s) => {
-                        for snap in s.snapshots() {
-                            self.timeline.push(snap.clone());
+            HostKind::SampleFile => match profile.source_mode {
+                RemoteSourceMode::JsonlTail => ActiveSource::Tail(SampleTailSource::connect(
+                    profile.sample_path.clone(),
+                    fallback_game,
+                    Arc::clone(&self.registry),
+                )),
+                RemoteSourceMode::Http => {
+                    match SampleFileSource::from_file(PathBuf::from(&profile.sample_path).as_path())
+                    {
+                        Ok(s) => {
+                            for snap in s.snapshots() {
+                                self.timeline.push(snap.clone());
+                            }
+                            self.timeline.seek(0);
+                            ActiveSource::Sample(s)
                         }
-                        self.timeline.seek(0);
-                        ActiveSource::Sample(s)
-                    }
-                    Err(err) => {
-                        self.save_message = Some(format!("Ошибка файла: {err}"));
-                        ActiveSource::LiveWs(WebSocketSource::connect("ws://127.0.0.1:0/invalid"))
+                        Err(err) => {
+                            self.save_message = Some(format!("Ошибка файла: {err}"));
+                            ActiveSource::LiveWs(WebSocketSource::connect(
+                                "ws://127.0.0.1:0/invalid",
+                            ))
+                        }
                     }
                 }
-            }
+            },
         };
     }
 
@@ -243,21 +254,28 @@ impl eframe::App for MissionControlApp {
                     self.timeline.set_mode(TimeMode::Live);
                 }
             }
-        } else if let Some(snap) = self.source.poll_snapshot() {
-            self.adjust_camera_for_game(&snap);
-            if self.timeline.push(snap.clone())
-                && let Some(rec) = &mut self.http_recorder
-            {
-                let was_unopened = rec.path().is_none();
-                match rec.write_tick(&snap) {
-                    Ok(()) if was_unopened => {
-                        if let Some(p) = rec.path() {
-                            self.save_message = Some(format!("Live запись -> {}", p.display()));
+        } else {
+            let mut drained = 0;
+            while drained < 512 {
+                let Some(snap) = self.source.poll_snapshot() else {
+                    break;
+                };
+                drained += 1;
+                self.adjust_camera_for_game(&snap);
+                if self.timeline.push(snap.clone())
+                    && let Some(rec) = &mut self.http_recorder
+                {
+                    let was_unopened = rec.path().is_none();
+                    match rec.write_tick(&snap) {
+                        Ok(()) if was_unopened => {
+                            if let Some(p) = rec.path() {
+                                self.save_message = Some(format!("Live запись -> {}", p.display()));
+                            }
                         }
-                    }
-                    Ok(()) => {}
-                    Err(err) => {
-                        self.save_message = Some(format!("Ошибка записи JSONL: {err}"));
+                        Ok(()) => {}
+                        Err(err) => {
+                            self.save_message = Some(format!("Ошибка записи JSONL: {err}"));
+                        }
                     }
                 }
             }
@@ -408,12 +426,34 @@ impl eframe::App for MissionControlApp {
                         }
                     }
                     HostKind::SampleFile => {
-                        ui.strong("Файл (static):");
+                        ui.strong("Режим:");
+                        if ui
+                            .selectable_label(
+                                profile.source_mode == RemoteSourceMode::JsonlTail,
+                                "Live Tail",
+                            )
+                            .clicked()
+                        {
+                            profile.source_mode = RemoteSourceMode::JsonlTail;
+                            trigger_reconnect = true;
+                        }
+                        if ui
+                            .selectable_label(
+                                profile.source_mode == RemoteSourceMode::Http,
+                                "Playback",
+                            )
+                            .clicked()
+                        {
+                            profile.source_mode = RemoteSourceMode::Http;
+                            trigger_reconnect = true;
+                        }
                         ui.add(
                             egui::TextEdit::singleline(&mut profile.sample_path)
-                                .desired_width(300.0),
+                                .desired_width(260.0),
                         );
-                        render_jsonl_picker(ui, &mut profile.sample_path);
+                        if render_jsonl_picker(ui, &mut profile.sample_path) {
+                            trigger_reconnect = true;
+                        }
                         if ui
                             .add_enabled(!fs_busy, egui::Button::new("Обзор..."))
                             .clicked()
@@ -591,6 +631,14 @@ impl eframe::App for MissionControlApp {
 
             match current_snap {
                 Some(snap) if world_filter == "auto" || snap.game == world_filter => {
+                    self.registry.observe_timeline(
+                        &snap.game,
+                        self.timeline.frames(),
+                        self.timeline.cursor(),
+                    );
+                    if let Some(target_cam) = self.registry.take_camera_override(&snap.game) {
+                        self.camera.center += (target_cam - self.camera.center) * 0.25;
+                    }
                     self.registry
                         .render(ui, &painter, rect, &self.camera, &snap);
                 }
@@ -653,31 +701,28 @@ fn run_native_fs_dialog(target: FsPickTarget) -> Option<String> {
     }
 }
 
-fn render_jsonl_picker(ui: &mut egui::Ui, target_path: &mut String) {
-    let mut found = Vec::new();
-    for dir in ["samples/recordings", "tmp"] {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.extension().is_some_and(|e| e == "jsonl") {
-                    found.push(p.display().to_string());
-                }
-            }
-        }
-    }
-    found.sort();
+fn render_jsonl_picker(ui: &mut egui::Ui, target_path: &mut String) -> bool {
+    let found = scan_jsonl_files(&["logs", "samples/recordings", "tmp"]);
+    let mut changed = false;
+    let cur_label = Path::new(target_path.as_str())
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Выбрать лог...");
     egui::ComboBox::from_id_salt("jsonl_file_picker")
-        .selected_text("Выбрать...")
-        .width(105.0)
+        .selected_text(cur_label)
+        .width(180.0)
         .show_ui(ui, |ui| {
             if found.is_empty() {
-                ui.label("Нет .jsonl в samples/recordings и tmp/");
+                ui.label("Нет .jsonl в logs/, samples/ и tmp/");
             } else {
                 for f in found {
-                    ui.selectable_value(target_path, f.clone(), f);
+                    if ui.selectable_value(target_path, f.clone(), &f).changed() {
+                        changed = true;
+                    }
                 }
             }
         });
+    changed
 }
 
 fn parse_cli() -> Result<(Option<PathBuf>, String), String> {
@@ -721,10 +766,14 @@ fn main() -> eframe::Result<()> {
         }
     };
 
+    let latest_log = scan_jsonl_files(&["logs", "samples/recordings", "tmp"])
+        .into_iter()
+        .next();
     let sample_str = sample_path
         .as_ref()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "samples/recordings/sample.jsonl".to_string());
+        .or_else(|| latest_log.clone())
+        .unwrap_or_else(|| "logs/datsescape/datsescape-bot/dats-escape-test-4.jsonl".to_string());
 
     let profiles = [
         HostProfile {
@@ -783,6 +832,17 @@ fn main() -> eframe::Result<()> {
                 std::process::exit(2);
             }
         }
+    } else if let Some(log_file) = latest_log {
+        let reg = Arc::new(WorldAdapterRegistry::with_defaults());
+        let fallback_game = if log_file.to_lowercase().contains("snake3d") {
+            "snake3d"
+        } else {
+            "datsescape"
+        };
+        (
+            3,
+            ActiveSource::Tail(SampleTailSource::connect(log_file, fallback_game, reg)),
+        )
     } else {
         (0, ActiveSource::LiveWs(WebSocketSource::connect(ws_url)))
     };

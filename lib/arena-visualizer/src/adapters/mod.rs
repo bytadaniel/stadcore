@@ -4,11 +4,13 @@ pub mod datsescape;
 pub mod datsmagic_lite;
 pub mod grid_demo;
 pub mod snake3d;
+pub mod stadescape;
 
 use crate::renderer::{Camera2D, RawJsonRenderer, WorldRenderer};
 use crate::source::SnapshotEnvelope;
 use eframe::egui::{self, Painter, Rect};
 use serde_json::Value;
+use std::collections::VecDeque;
 
 /// HTTP-метод и тело запроса для опроса удалённого источника.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +62,14 @@ pub trait WorldAdapter: Send + Sync {
         None
     }
 
+    /// Получает ленту кадров до `cursor` для построения истории (туман, хвосты, смерти).
+    fn observe_timeline(&self, _frames: &VecDeque<SnapshotEnvelope>, _cursor: usize) {}
+
+    /// Возвращает запрошенную позицию камеры (например, при слежении за выбранной мышью).
+    fn take_camera_override(&self) -> Option<egui::Vec2> {
+        None
+    }
+
     /// Отрисовывает кадр мира на холсте `egui`.
     fn render(
         &self,
@@ -91,7 +101,8 @@ impl WorldAdapterRegistry {
 
     pub fn with_defaults() -> Self {
         let mut reg = Self::empty();
-        reg.register(Box::new(datsescape::DatsEscapeAdapter));
+        reg.register(Box::new(stadescape::StadEscapeAdapter::default()));
+        reg.register(Box::new(datsescape::DatsEscapeAdapter::default()));
         reg.register(Box::new(snake3d::Snake3DAdapter));
         reg.register(Box::new(datsmagic_lite::DatsMagicLiteAdapter));
         reg.register(Box::new(grid_demo::GridDemoAdapter));
@@ -178,6 +189,16 @@ impl WorldAdapterRegistry {
     pub fn handles_navigation(&self, game: &str) -> bool {
         self.find(game)
             .is_some_and(WorldAdapter::handles_navigation)
+    }
+
+    pub fn observe_timeline(&self, game: &str, frames: &VecDeque<SnapshotEnvelope>, cursor: usize) {
+        if let Some(adapter) = self.find(game) {
+            adapter.observe_timeline(frames, cursor);
+        }
+    }
+
+    pub fn take_camera_override(&self, game: &str) -> Option<egui::Vec2> {
+        self.find(game).and_then(WorldAdapter::take_camera_override)
     }
 
     pub fn render(

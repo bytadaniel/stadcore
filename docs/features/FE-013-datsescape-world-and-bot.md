@@ -1,11 +1,11 @@
-# FE-013: Интеграция мира `datsescape` (каркас и чеклист дня геймтона)
+# FE-013: Интеграция мира `datsescape`
 
-## Контекст
-Предварительная SDD-заготовка для быстрого развёртывания игры **DatsEscape** в день геймтона по инструкции из [`../../DATSESCAPE_PLAYBOOK.md`](../../DATSESCAPE_PLAYBOOK.md).
+- **Статус:** Готово
+- **Связи:** [`DR-006`](../domain/DR-006-datsescape-rules.md), [`DATSESCAPE_PLAYBOOK.md`](../../DATSESCAPE_PLAYBOOK.md)
 
 ## Задачи (чеклист)
-- [ ] **FE-013.1:** Зафиксировать правила мира и OpenAPI-контракт `DatsEscape` в `docs/domain/` и обновить эту спецификацию.
-- [ ] **FE-013.2:** Заполнить `DatsEscapeAdapter` (`lib/arena-visualizer/src/adapters/datsescape.rs`): `HttpPollSpec`, `try_normalize`, `initial_camera`, `render` и внутренний HUD.
-- [ ] **FE-013.3:** Реализовать стратегию и планировщик в `bots/datsescape/planner.py` и адаптировать `bots/datsescape/bot.py` под эндпоинты и rate-limit `DatsEscape`.
-- [ ] **FE-013.4:** Реализовать точный локальный клон правил в `lib/arena-server/src/worlds/datsescape.rs` и совместимые маршруты в `lib/arena-server/src/api/`.
-- [ ] **FE-013.5:** Покрыть тестами адаптер, бота и локальный сервер.
+- [x] **FE-013.1:** Зафиксировать правила мира и API-контракт `DatsEscape` в [`DR-006`](../domain/DR-006-datsescape-rules.md).
+- [x] **FE-013.2:** Реализовать бота и планировщик в `console/bots/datsescape/` (`GET /api/arena` + `POST /api/move`, память карты, эвакуация, подбор лута, уклонение от шаров, рывки) и тесты `test_bot.py`.
+- [x] **FE-013.3:** Добавить `console/round_runners/datsescape/`, `console/dashboards/datsescape/` и `console/visualizers/datsescape/`.
+- [x] **FE-013.4:** Заполнить `DatsEscapeAdapter` (`lib/arena-visualizer/src/adapters/datsescape.rs`) для 2D-визуализации и JSONL-реплеев.
+- [x] **FE-013.5:** Реализовать локальный сервер-клон `DatsEscapeWorld` (`lib/arena-server/src/worlds/datsescape.rs`) с маршрутами `GET /api/arena` и `POST /api/move` и тестами `fe013_tests.rs`.

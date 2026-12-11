@@ -47,8 +47,8 @@ impl WorldRegistry {
             .register("snake3d", || Box::new(Snake3DWorld::default()))
             .expect("встроенный мир snake3d не должен дублироваться");
         registry
-            .register("datsescape", || Box::new(DatsEscapeWorld::default()))
-            .expect("встроенный мир datsescape не должен дублироваться");
+            .register("stadescape", || Box::new(DatsEscapeWorld::default()))
+            .expect("встроенный мир stadescape не должен дублироваться");
         registry
     }
 

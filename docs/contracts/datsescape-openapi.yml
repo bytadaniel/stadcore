@@ -1,0 +1,537 @@
+openapi: 3.0.1
+info:
+  title: Game API
+  description: Game API
+  contact: {}
+  version: '1.0'
+servers:
+  - url: https://games-test.datsteam.dev
+    description: Test server
+  - url: https://games.datsteam.dev
+    description: Production server
+paths:
+  /api/move:
+    post:
+      tags:
+        - player
+      summary: Queue mouse actions
+      description: |-
+        One action per mouse (id from GET /api/arena mice[]):
+        - move: "path" lists every cell of the route in order, each adjacent by side to the previous one, at most speed cells. From [187,50] to [187,52] send [[187,51],[187,52]], not the end cell alone;
+        - turn in place: "facing" without a path;
+        - heal: "heal" = cheese pieces to eat, without path or facing;
+        - dash: "target" = enemy id from enemy[], "path" ends on the target's cell and the attacker stops right before it, head unchanged; "boost": true spends cheese for a longer dash.
+        Equipment is picked up automatically when its slot is empty. A mouse that is not listed waits. The game rejects malformed commands, unknown mouse IDs, mismatched rounds or turns, and a second command while one is already queued. Actions skipped or cut during the turn are reported in moves[] of GET /api/arena and in GET /api/logs.
+      requestBody:
+        description: Mouse actions for the next turn
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/command.Player'
+        required: true
+      responses:
+        '200':
+          description: Check errors to see whether the command was queued. An empty array means it was accepted for the next turn.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/gamesdk.PublicError'
+              examples:
+                accepted:
+                  value: {code: 0, errors: []}
+                alreadyQueued:
+                  value: {code: 0, errors: [command already submitted this turn]}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        - ApiKeyAuth: []
+      x-codegen-request-body-name: request
+  /api/arena:
+    get:
+      tags:
+        - player
+      summary: Own mice, what they see and the results of the last turn
+      description: Coordinates use [x, y] in cells. The view combines the sight of your living mice. Empty lists may be omitted.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/dto.PlayerResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        - ApiKeyAuth: []
+  /api/logs:
+    get:
+      tags:
+        - player
+      summary: Player logs
+      description: Returns recent messages for your team, oldest first. Trap messages describe what happened to the mouse. A rolling ball hit includes the mouse ID and impact cell, including hits absorbed by a cap. Evacuation messages report the points awarded.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/player.LogMessage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        - ApiKeyAuth: []
+components:
+  responses:
+    BadRequest:
+      description: The game or gateway rejected the request.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/gamesdk.PublicError'
+              - $ref: '#/components/schemas/gateway.Error'
+    Forbidden:
+      description: The gateway denied access. Check the player token and account status.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/gateway.Error'
+    TooManyRequests:
+      description: The player exceeded the round's request rate limit.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/gateway.Error'
+  schemas:
+    command.Mouse:
+      type: object
+      required: [id]
+      properties:
+        boost:
+          type: boolean
+          description: Boost spends dash.boostCost cheese for the boosted range. Worn boots add items.bootsSpeedBonus steps to both normal and boosted dashes.
+        facing:
+          type: string
+          description: 'Facing turns the head in place (up | down | left | right). It is ignored with a path: a move turns the head along its steps.'
+          example: left
+        heal:
+          type: integer
+          description: A wounded mouse spends the requested cheese, recovering cheese.healHP per piece up to max HP. A mouse already at full HP keeps the cheese.
+          example: 1
+        id:
+          type: string
+          minLength: 1
+          example: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+        path:
+          type: array
+          description: 'List adjacent cells in order. From [187,50] to [187,52] send [[187,51],[187,52]]. For walking, speed is the step limit and the head follows the steps. A dash uses its own range and includes the target cell as the final entry.'
+          items:
+            maxItems: 2
+            minItems: 2
+            type: array
+            items:
+              type: integer
+        target:
+          type: string
+          description: Target makes this a dash attack on a visible enemy (its id from enemy[]); the path ends on the target's cell, the attacker stops on the cell before it and strikes; the head keeps its facing, so that last step must match it. The range counts the steps before the target's cell.
+          example: 5f0c2e9a7b1d4c3e8a6f0b2d4c6e8a1f
+    command.Player:
+      type: object
+      example:
+        mice:
+          - heal: 1
+            id: mouse-1
+          - id: mouse-2
+            path: [[10, 5], [11, 5]]
+          - facing: left
+            id: mouse-3
+          - boost: true
+            id: mouse-4
+            path: [[20, 7], [21, 7]]
+            target: 5f0c2e9a7b1d4c3e8a6f0b2d4c6e8a1f
+        roundId: 7-3f9a1c
+        turnNo: 125
+      properties:
+        mice:
+          type: array
+          items:
+            $ref: '#/components/schemas/command.Mouse'
+        recall:
+          type: boolean
+          description: Recall takes every active mouse of the squad off the map after this turn's hits, while fewer than recallThreshold are active. Their own actions are skipped; undelivered coins, cheese and equipment are lost.
+        roundId:
+          type: string
+          description: RoundID and TurnNo, when given, must match GET /api/arena; a command built for another round or an old state is rejected instead of being applied.
+          example: 7-3f9a1c
+        turnNo:
+          type: integer
+          example: 125
+    dto.EnemyMouse:
+      type: object
+      properties:
+        dashCooldown:
+          type: integer
+          description: turns until a dash is allowed again, 0 = ready next turn
+        equipment:
+          $ref: '#/components/schemas/dto.MouseEquipment'
+        facing:
+          type: string
+          description: up | down | left | right
+          example: up
+        hp:
+          type: integer
+        id:
+          type: string
+        immunityTurns:
+          type: integer
+          description: upcoming turns still protected from hits after leaving the spawn
+        pocket:
+          $ref: '#/components/schemas/dto.MousePocket'
+        position:
+          maxItems: 2
+          minItems: 2
+          type: array
+          items:
+            type: integer
+        seenBy:
+          type: array
+          description: own mice whose personal vision covers this enemy
+          items:
+            type: string
+        speed:
+          type: integer
+          description: effective steps per turn, boots included
+        teamId:
+          type: string
+        walked:
+          type: array
+          maxItems: 4
+          description: Up to four cells this enemy most recently entered during the previous turn, oldest first. Omitted if it did not move. The list can include cells outside your vision.
+          items:
+            type: array
+            minItems: 2
+            maxItems: 2
+            items:
+              type: integer
+    dto.LootBag:
+      type: object
+      description: A visible bag always reports its position. Counts are zero while the bag is closed. When one of your mice stands on that cell, the counts show the actual contents.
+      example:
+        position: [18, 9]
+        cheese: 0
+        coins: 0
+        boots: 0
+        belt: 0
+        armor: 0
+        cap: 1
+      properties:
+        armor:
+          type: integer
+        belt:
+          type: integer
+        boots:
+          type: integer
+        cap:
+          type: integer
+          description: Number of caps in the bag, visible when one of your mice stands on it.
+          minimum: 0
+          example: 1
+        cheese:
+          type: integer
+        coins:
+          type: integer
+        position:
+          maxItems: 2
+          minItems: 2
+          type: array
+          items:
+            type: integer
+    dto.Mouse:
+      type: object
+      properties:
+        dashCooldown:
+          type: integer
+          description: turns until a dash is allowed again, 0 = ready next turn
+        equipment:
+          $ref: '#/components/schemas/dto.MouseEquipment'
+        facing:
+          type: string
+          description: up | down | left | right
+          example: up
+        hp:
+          type: integer
+        id:
+          type: string
+        immunityTurns:
+          type: integer
+          description: upcoming turns still protected from hits after leaving the spawn
+        pocket:
+          $ref: '#/components/schemas/dto.MousePocket'
+        position:
+          maxItems: 2
+          minItems: 2
+          type: array
+          items:
+            type: integer
+        speed:
+          type: integer
+          description: effective steps per turn, boots included
+    dto.MouseEquipment:
+      type: object
+      description: A value of 1 means the item is worn in that slot, and 0 means the slot is empty. A cap absorbs one hit from a rolling ball or hatch. A teleport moves the mouse with its cap still equipped.
+      properties:
+        armor:
+          type: integer
+        belt:
+          type: integer
+        boots:
+          type: integer
+        cap:
+          type: integer
+    dto.MousePocket:
+      type: object
+      properties:
+        cheese:
+          type: integer
+        coins:
+          type: integer
+    dto.MoveResult:
+      type: object
+      required: [mouseId, action, requested, steps, completed, alive, position, facing]
+      example:
+        mouseId: mouse-2
+        action: move
+        requested: 3
+        steps: 2
+        completed: false
+        reason: teleport
+        alive: true
+        position: [18, 9]
+        facing: right
+      properties:
+        action:
+          type: string
+          enum: [move, dash, turn, heal, wait, recall]
+          example: move
+        alive:
+          type: boolean
+          description: Whether the mouse was alive after movement and damage, before evacuation.
+        completed:
+          type: boolean
+          description: true when nothing cut the action short
+        facing:
+          type: string
+        mouseId:
+          type: string
+        position:
+          maxItems: 2
+          minItems: 2
+          type: array
+          description: Final cell after movement and trap effects, before evacuation. After a successful teleport this is the landing cell.
+          items:
+            type: integer
+        reason:
+          type: string
+          enum: [border, wall, spawn, collision, trap, teleport, invalid, noCheese, dead, recalled]
+          description: 'Reason is why the action stopped early: border | wall | spawn (the path hit an obstacle), collision (another mouse took the cell), trap (a hatch fired or a ball killed the mouse on this step), teleport, invalid (see /logs), noCheese (a boosted dash could not be paid), dead, recalled.'
+        requested:
+          type: integer
+          description: path steps asked for
+        steps:
+          type: integer
+          minimum: 0
+          description: >-
+            Number of path cells entered. With reason "teleport", this includes stepping onto the entrance.
+            When steps is positive, drop the starting cell if you included it in the submitted path, then read
+            path[steps - 1] for the entrance. The jump adds zero steps. If steps is zero, the entrance
+            reactivated under the mouse at its starting position.
+    dto.PlayerResponse:
+      type: object
+      required: [roundId, turnNo, nextTurnIn, size]
+      properties:
+        size:
+          type: array
+          description: Map width and height in cells.
+          minItems: 2
+          maxItems: 2
+          items:
+            type: integer
+        evacuationCells:
+          type: array
+          description: Visible cells of the central evacuation zone. A living mouse evacuates when it finishes the turn on one of these cells. Crossing the zone and finishing outside leaves the mouse in play. Omitted when none of the exit cells are visible.
+          items:
+            type: array
+            minItems: 2
+            maxItems: 2
+            items:
+              type: integer
+        armors:
+          type: array
+          description: Ground armor is reported in bags. This legacy field is omitted.
+          items:
+            maxItems: 2
+            minItems: 2
+            type: array
+            items:
+              type: integer
+        bags:
+          type: array
+          description: Visible loot bags. Their contents are revealed when one of your mice stands on the bag.
+          items:
+            $ref: '#/components/schemas/dto.LootBag'
+        belts:
+          type: array
+          description: Ground belts are reported in bags. This legacy field is omitted.
+          items:
+            maxItems: 2
+            minItems: 2
+            type: array
+            items:
+              type: integer
+        boots:
+          type: array
+          description: Ground boots are reported in bags. This legacy field is omitted.
+          items:
+            maxItems: 2
+            minItems: 2
+            type: array
+            items:
+              type: integer
+        caps:
+          type: array
+          description: Ground caps are reported in bags. This legacy field is omitted.
+          items:
+            maxItems: 2
+            minItems: 2
+            type: array
+            items:
+              type: integer
+        cells:
+          type: array
+          description: visible walkable cells, e.g. [[220,111]]
+          items:
+            maxItems: 2
+            minItems: 2
+            type: array
+            items:
+              type: integer
+        cheese:
+          type: array
+          description: Visible single pieces of cheese on the ground, each at [x, y]. Several pieces on the same cell are reported in bags.
+          items:
+            maxItems: 2
+            minItems: 2
+            type: array
+            items:
+              type: integer
+        coins:
+          type: array
+          description: Visible single coins on the ground, each at [x, y]. Several coins on the same cell are reported in bags.
+          items:
+            maxItems: 2
+            minItems: 2
+            type: array
+            items:
+              type: integer
+        enemy:
+          type: array
+          description: other players' mice you can see
+          items:
+            $ref: '#/components/schemas/dto.EnemyMouse'
+        mice:
+          type: array
+          description: Your living mice currently on the map. A mouse that evacuated this turn is already absent.
+          items:
+            $ref: '#/components/schemas/dto.Mouse'
+        moves:
+          type: array
+          description: outcome of the last turn for every mouse you commanded
+          items:
+            $ref: '#/components/schemas/dto.MoveResult'
+        nextTurnIn:
+          type: number
+          description: Time until the next turn in seconds
+          example: 1.5
+        roundId:
+          type: string
+          description: Round of this state; a new map gets a new id
+          example: 7-3f9a1c
+        traps:
+          type: array
+          description: Rolling balls in team sight. A ball can hit each mouse in its path once per turn and keeps rolling after a hit. Hatches and teleports are hidden. Omitted when no balls are visible.
+          items:
+            $ref: '#/components/schemas/dto.VisibleTrap'
+        turnNo:
+          type: integer
+          description: Current turn number
+          example: 0
+        walls:
+          type: array
+          description: visible walls this turn, e.g. [[221,112]]
+          items:
+            maxItems: 2
+            minItems: 2
+            type: array
+            items:
+              type: integer
+    dto.VisibleTrap:
+      type: object
+      properties:
+        facing:
+          type: string
+          description: ball movement direction
+        position:
+          maxItems: 2
+          minItems: 2
+          type: array
+          items:
+            type: integer
+        type:
+          type: string
+          enum: [ball]
+    gateway.Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+        errCode:
+          type: integer
+    gamesdk.PublicError:
+      type: object
+      required: [errors]
+      properties:
+        code:
+          type: integer
+        errors:
+          type: array
+          items:
+            type: string
+    player.LogMessage:
+      type: object
+      properties:
+        message:
+          type: string
+        time:
+          type: string
+          format: date-time
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      name: X-Auth-Token
+      in: header
+x-original-swagger-version: '2.0'

@@ -17,7 +17,13 @@ venv/
 token.txt
 **/token.txt
 *.log
+*.db
+*.db-wal
+*.db-shm
+data/
 samples/recordings/
+logs/*
+!logs/.gitkeep
 
 # IDE and OS
 .idea/

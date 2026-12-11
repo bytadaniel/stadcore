@@ -2,6 +2,7 @@
 name = "arena-server"
 version = "0.1.0"
 edition = "2021"
+default-run = "arena-server"
 authors = ["DatsEscape Team"]
 description = "Абстрактный сервер арены на Rust с подключаемыми механиками миров"
 

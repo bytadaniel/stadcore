@@ -14,6 +14,7 @@ struct HeadlessConfig {
     seed: String,
     ticks: u64,
     dt_ms: u64,
+    explicit_dt: bool,
     players: Vec<String>,
     record_jsonl: Option<PathBuf>,
 }
@@ -24,6 +25,7 @@ fn parse_args() -> Result<HeadlessConfig, String> {
         seed: "bench-seed-1".to_string(),
         ticks: 500,
         dt_ms: 1000,
+        explicit_dt: false,
         players: vec!["bot1".to_string()],
         record_jsonl: None,
     };
@@ -40,6 +42,7 @@ fn parse_args() -> Result<HeadlessConfig, String> {
                     .map_err(|_| format!("некорректный --ticks: {v}"))?;
             }
             "--dt-ms" => {
+                cfg.explicit_dt = true;
                 let v = iter.next().ok_or("требуется значение для --dt-ms")?;
                 cfg.dt_ms = v
                     .parse()
@@ -89,6 +92,10 @@ fn main() {
         None
     };
     world.init_json(world_cfg, &cfg.seed).expect("init world");
+    let clock = world.round_clock().filter(|_| !cfg.explicit_dt);
+    let dt = clock
+        .map(|(ticks, ms)| ms as f64 / ticks as f64 / 1000.0)
+        .unwrap_or(cfg.dt_ms as f64 / 1000.0);
 
     for pid in &cfg.players {
         world.on_player_join(pid).expect("join player");
@@ -104,7 +111,7 @@ fn main() {
             "type": "meta",
             "game": cfg.game,
             "seed": cfg.seed,
-            "tick_ms": cfg.dt_ms,
+            "tick_ms": (dt*1000.0).round() as u64,
         });
         let _ = writeln!(w, "{meta}");
         w
@@ -116,7 +123,6 @@ fn main() {
     let mut out = BufWriter::new(stdout.lock());
 
     let started = Instant::now();
-    let dt = cfg.dt_ms as f64 / 1000.0;
     let mut executed_ticks = 0_u64;
 
     for tick in 1..=cfg.ticks {
@@ -162,7 +168,7 @@ fn main() {
                     "game": cfg.game,
                     "seed": cfg.seed,
                     "tick": tick,
-                    "round_elapsed_ms": tick * cfg.dt_ms,
+                    "round_elapsed_ms": clock.map(|(ticks,ms)|tick*ms/ticks).unwrap_or(tick*cfg.dt_ms),
                     "world_state": global_snap,
                 }
             });

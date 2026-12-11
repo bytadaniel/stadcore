@@ -346,14 +346,21 @@ pub struct SampleFileSource {
 }
 
 impl SampleFileSource {
-    /// Загружает JSONL-сэмпл с диска.
+    /// Загружает JSONL-сэмпл или сырой лог бота из `logs/` с диска.
     pub fn from_file(path: &Path) -> Result<Self, String> {
         let file =
             File::open(path).map_err(|e| format!("не удалось открыть {}: {e}", path.display()))?;
         let reader = BufReader::new(file);
+        let registry = WorldAdapterRegistry::with_defaults();
+        let fallback_game = if path.to_string_lossy().to_lowercase().contains("snake3d") {
+            "snake3d"
+        } else {
+            "datsescape"
+        };
 
         let mut tick_ms = 200_u64;
         let mut snapshots = Vec::new();
+        let mut local_tick = 0_u64;
 
         for (idx, line_res) in reader.lines().enumerate() {
             let line = line_res.map_err(|e| format!("ошибка чтения строки {}: {e}", idx + 1))?;
@@ -361,12 +368,25 @@ impl SampleFileSource {
             if trimmed.is_empty() {
                 continue;
             }
-            let parsed: SampleLine = serde_json::from_str(trimmed)
+            if let Ok(parsed) = serde_json::from_str::<SampleLine>(trimmed) {
+                match parsed {
+                    SampleLine::Meta { tick_ms: ms } => tick_ms = ms.max(10),
+                    SampleLine::Tick { snapshot } => snapshots.push(snapshot),
+                    SampleLine::Summary {} => {}
+                }
+                continue;
+            }
+            let val: Value = serde_json::from_str(trimmed)
                 .map_err(|e| format!("ошибка JSON в строке {}: {e}", idx + 1))?;
-            match parsed {
-                SampleLine::Meta { tick_ms: ms } => tick_ms = ms.max(10),
-                SampleLine::Tick { snapshot } => snapshots.push(snapshot),
-                SampleLine::Summary {} => {}
+            if matches!(
+                val.get("type").and_then(Value::as_str),
+                Some("meta" | "summary")
+            ) {
+                continue;
+            }
+            local_tick += 1;
+            if let Ok(snap) = registry.normalize_json(val, fallback_game, local_tick) {
+                snapshots.push(snap);
             }
         }
 
@@ -695,4 +715,33 @@ impl JsonlAppendWriter {
     pub fn path(&self) -> Option<&Path> {
         self.resolved_path.as_deref()
     }
+}
+
+/// Рекурсивно сканирует указанные директории (`logs`, `samples/recordings`, `tmp`)
+/// и возвращает `.jsonl`-файлы, отсортированные от самых свежих к старым.
+pub fn scan_jsonl_files(roots: &[&str]) -> Vec<String> {
+    fn visit(dir: &Path, out: &mut Vec<(std::time::SystemTime, String)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                visit(&p, out);
+            } else if p.extension().is_some_and(|e| e == "jsonl") {
+                let mtime = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                out.push((mtime, p.display().to_string()));
+            }
+        }
+    }
+
+    let mut found = Vec::new();
+    for root in roots {
+        visit(Path::new(root), &mut found);
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    found.into_iter().map(|(_, p)| p).collect()
 }

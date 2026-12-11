@@ -39,7 +39,7 @@ SERVER_PID=$!
 trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT INT TERM
 
 sleep 2
-python3 "$ROOT_DIR/bots/snake3d/bot.py" \
+python3 "$ROOT_DIR/console/bots/snake3d/bot.py" \
   --host "http://$BIND" \
   --token "${DATS_TOKEN:-local-bot}" \
   --output "${BOT_OUTPUT:-$ROOT_DIR/tmp/local_snake3d.jsonl}"

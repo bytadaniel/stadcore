@@ -1,26 +1,27 @@
 services:
   arena-server:
-    image: datsescape-arena-server:local
+    image: stadescape-arena-server:local
     build:
       context: .
       dockerfile: lib/arena-server/Dockerfile
     restart: unless-stopped
     environment:
-      ARENA_GAME: ${ARENA_GAME:-echo}
+      ARENA_GAME: ${ARENA_GAME:-stadescape}
       ARENA_SEED: ${ARENA_SEED:-dev-seed}
-      ARENA_TICK_MS: ${ARENA_TICK_MS:-200}
-      ARENA_ROUND_SECONDS: ${ARENA_ROUND_SECONDS:-300}
-      ARENA_AUTO_START: ${ARENA_AUTO_START:-false}
+      ARENA_TICK_MS: ${ARENA_TICK_MS:-}
+      ARENA_ROUND_SECONDS: ${ARENA_ROUND_SECONDS:-}
+      ARENA_AUTO_START: ${ARENA_AUTO_START:-true}
       ARENA_BIND: 0.0.0.0:8080
       ARENA_WORLD_CONFIG: ${ARENA_WORLD_CONFIG:-}
-      ARENA_RECORD_SAMPLES: ${ARENA_RECORD_SAMPLES:-}
+      ARENA_RECORD_SAMPLES: ${ARENA_RECORD_SAMPLES:-/app/logs/stadescape/server}
     ports:
-      - "${ARENA_BIND_ADDRESS:-127.0.0.1}:${ARENA_HOST_PORT:-8080}:8080"
+      - "${ARENA_BIND_ADDRESS:-127.0.0.1}:${ARENA_HOST_PORT:-8081}:8080"
     volumes:
       - ./samples:/app/samples
+      - ./logs:/app/logs
     networks:
-      - datsescape
+      - stadescape
 
 networks:
-  datsescape:
-    name: datsescape-net
+  stadescape:
+    name: stadescape-net

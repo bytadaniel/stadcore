@@ -3,10 +3,10 @@
 use super::compression::json_response;
 use super::errors::ApiError;
 use super::middleware::AuthToken;
-use crate::engine::{ArenaPhase, GameEngine};
+use crate::engine::{ArenaPhase, CommandError, GameEngine};
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{Extension, State, WebSocketUpgrade};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::Json;
 use serde::{Deserialize, Serialize};
@@ -85,13 +85,75 @@ pub async fn post_move(
     json_response(&headers, &snap)
 }
 
-/// `POST /api/move` — совместимый с `Snake3D API` маршрут (авто-вход, команды, персонализированный `dto.MoveResponse`).
+/// `GET /api/arena` — состояние мира DatsEscape для игрока (авто-вход).
+pub async fn get_datsescape_arena(
+    State(engine): State<GameEngine>,
+    Extension(AuthToken(player_id)): Extension<AuthToken>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    if engine.phase() == ArenaPhase::Finished {
+        return game_json(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({"error":"game service not found","errCode":2}),
+        );
+    }
+    if engine.phase() == ArenaPhase::Lobby {
+        let _ = engine.start_round();
+    }
+    engine.join_player(&player_id)?;
+
+    let snap = engine.snapshot_for(Some(&player_id))?;
+    json_response(&headers, &snap)
+}
+
+/// `POST /api/move` — совместимый с `Snake3D API` / `DatsEscape API` маршрут (авто-вход, команды, персонализированный ответ).
 pub async fn post_snake3d_move(
     State(engine): State<GameEngine>,
     Extension(AuthToken(player_id)): Extension<AuthToken>,
     headers: HeaderMap,
-    Json(command): Json<Value>,
+    command: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Response, ApiError> {
+    let datsescape = engine.game_id() == "stadescape";
+    let command = match command {
+        Ok(Json(v)) => v,
+        Err(e) if datsescape => {
+            return game_json(
+                &headers,
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({"code":0,"errors":[e.body_text()]}),
+            )
+        }
+        Err(e) => return Err(ApiError::BadRequest(e.body_text())),
+    };
+    if datsescape {
+        if let Err(e) =
+            serde_json::from_value::<crate::worlds::datsescape::DatsEscapeCommand>(command.clone())
+        {
+            return game_json(
+                &headers,
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({"code":0,"errors":[e.to_string()]}),
+            );
+        }
+        let (status, errors) = match engine.submit_command(player_id, command) {
+            Ok(()) => (StatusCode::OK, vec![]),
+            Err(CommandError::AlreadySubmitted(_)) => (
+                StatusCode::OK,
+                vec!["command already submitted this turn".to_string()],
+            ),
+            Err(CommandError::InvalidCommand(s)) => (StatusCode::OK, vec![s]),
+            Err(CommandError::RoundNotRunning) => (
+                StatusCode::BAD_REQUEST,
+                vec!["round is not running".to_string()],
+            ),
+        };
+        return game_json(
+            &headers,
+            status,
+            serde_json::json!({"code":0,"errors":errors}),
+        );
+    }
     if engine.phase() == ArenaPhase::Lobby {
         let _ = engine.start_round();
     }
@@ -99,6 +161,7 @@ pub async fn post_snake3d_move(
 
     let has_commands = command
         .get("snakes")
+        .or_else(|| command.get("mice"))
         .and_then(Value::as_array)
         .is_some_and(|arr| !arr.is_empty());
     if has_commands {
@@ -107,6 +170,16 @@ pub async fn post_snake3d_move(
 
     let snap = engine.snapshot_for(Some(&player_id))?;
     json_response(&headers, &snap)
+}
+
+fn game_json(
+    headers: &HeaderMap,
+    status: StatusCode,
+    payload: Value,
+) -> Result<Response, ApiError> {
+    let mut response = json_response(headers, &payload)?;
+    *response.status_mut() = status;
+    Ok(response)
 }
 
 /// `GET /api/rounds` — расписание локального раунда (`swagger.RoundListResponse`).
@@ -132,12 +205,36 @@ pub async fn get_snake3d_rounds(
             "status": status
         }]
     });
+    let payload = if snap.game == "stadescape" {
+        let start = engine.round_started_unix();
+        serde_json::json!({"eventId":"local","now":crate::primitives::time::utc_now(),"rounds":[{
+            "name":format!("stadescape-{}",snap.seed),"startAt":crate::primitives::time::format_utc(start),
+            "endAt":crate::primitives::time::format_utc(start+engine.round_duration_ms().div_ceil(1000)),
+            "duration":engine.round_duration_ms()as f64/1000.0,"repeat":1,"status":status
+        }]})
+    } else {
+        payload
+    };
     json_response(&headers, &payload)
 }
 
 /// `GET /api/logs` — логи игрока (`Snake3D API`).
-pub async fn get_snake3d_logs(headers: HeaderMap) -> Result<Response, ApiError> {
-    json_response(&headers, &serde_json::json!([]))
+pub async fn get_snake3d_logs(
+    State(engine): State<GameEngine>,
+    Extension(AuthToken(pid)): Extension<AuthToken>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let mut logs = engine.player_logs(&pid);
+    if let Some(items) = logs.as_array_mut() {
+        for item in items {
+            if let Some(seconds) = item["time"].as_u64() {
+                item["time"] = serde_json::json!(crate::primitives::time::format_utc(
+                    engine.round_started_unix() + seconds
+                ));
+            }
+        }
+    }
+    json_response(&headers, &logs)
 }
 
 /// `GET /stats` — статистика локального раунда (`Snake3D API`).
@@ -146,6 +243,14 @@ pub async fn get_snake3d_stats(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let snap = engine.snapshot();
+    if snap.game == "stadescape" {
+        let summary = engine.world_summary()?;
+        let players = summary["players"].as_array().cloned().unwrap_or_default();
+        return json_response(
+            &headers,
+            &serde_json::json!({"achieves":[],"realms":{"local":{"game":"stadescape","players":players}},"total":{"players":players}}),
+        );
+    }
     let payload = serde_json::json!({
         "achieves": [],
         "realms": {
