@@ -28,6 +28,11 @@ fn normalized_path(m: &Mouse, a: &MouseAction) -> Vec<Cell> {
     p
 }
 
+fn spawn_center(cells: &[Cell]) -> Cell {
+    // Spawn pads are built in row-major order over a 3×3 square.
+    cells[4]
+}
+
 struct MovementPhase<'a> {
     actions: &'a BTreeMap<String, MouseAction>,
     outcomes: &'a mut BTreeMap<String, Outcome>,
@@ -48,17 +53,65 @@ impl DatsEscapeWorld {
             .map
             .spawns
             .iter()
-            .filter(|s| s.len() >= SQUAD_SIZE && s.iter().all(|p| !occupied.contains(p)))
+            .enumerate()
+            .filter(|(_, s)| s.len() >= SQUAD_SIZE && s.iter().all(|p| !occupied.contains(p)))
+            .map(|(i, _)| i)
             .collect();
         if free.is_empty() {
             self.players.get_mut(pid).unwrap().respawn_at = Some(self.turn + 1);
             return;
         }
-        let spawn = free[self.rng.range(free.len())].clone();
+        let (home_spawn, current_spawn) = self
+            .players
+            .get(pid)
+            .map(|p| (p.home_spawn, p.current_spawn))
+            .unwrap_or_default();
+        let selected = if let Some(home) = home_spawn {
+            let home_center = spawn_center(&self.map.spawns[home]);
+            let nearby: Vec<_> = free
+                .iter()
+                .filter(|&&index| {
+                    distance(spawn_center(&self.map.spawns[index]), home_center) <= 48
+                        && Some(index) != current_spawn
+                })
+                .collect();
+            let candidates = if nearby.is_empty() {
+                // Reusing the current site is preferable to moving the team far away.
+                free.iter()
+                    .filter(|&&index| {
+                        distance(spawn_center(&self.map.spawns[index]), home_center) <= 48
+                            && Some(index) == current_spawn
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                nearby
+            };
+            if candidates.is_empty() {
+                self.players.get_mut(pid).unwrap().respawn_at = Some(self.turn + 1);
+                return;
+            }
+            let best_distance = candidates
+                .iter()
+                .map(|&&index| distance(spawn_center(&self.map.spawns[index]), home_center))
+                .min()
+                .unwrap();
+            let nearest: Vec<_> = candidates
+                .into_iter()
+                .filter(|&&index| {
+                    distance(spawn_center(&self.map.spawns[index]), home_center) == best_distance
+                })
+                .collect();
+            *nearest[self.rng.range(nearest.len())]
+        } else {
+            free[self.rng.range(free.len())]
+        };
+        let spawn = self.map.spawns[selected].clone();
         let player = self.players.get_mut(pid).unwrap();
         player.generation += 1;
         player.respawn_at = None;
         player.expedition_lost = 0;
+        player.home_spawn.get_or_insert(selected);
+        player.current_spawn = Some(selected);
         let mut positions = spawn.clone();
         for i in (1..positions.len()).rev() {
             let j = self.rng.range(i + 1);
@@ -777,8 +830,12 @@ impl DatsEscapeWorld {
                 self.rng.range(self.map.size as usize) as i32,
                 self.rng.range(self.map.size as usize) as i32,
             ];
+            let Some(index) = self.map.index(p) else {
+                continue;
+            };
             if !self.map.open(p)
                 || self.map.spawn(p).is_some()
+                || self.map.spawn_protected[index]
                 || self.map.exits.contains(&p)
                 || self.loot_at(p).is_some()
             {

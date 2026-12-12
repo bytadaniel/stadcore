@@ -48,9 +48,13 @@ pub struct DatsEscapeConfig {
     pub size: Option<i32>,
     pub round_seconds: u64,
     pub spawn_count: usize,
+    pub cluster_spawns: bool,
     pub coin_density: f64,
     pub cheese_density: f64,
     pub equipment_density: f64,
+    pub bag_density: f64,
+    /// Probability of carving an extra maze connection; lower values retain more dead ends.
+    pub extra_connection_density: f64,
     pub pit_density: f64,
     pub teleport_density: f64,
     pub ball_density: f64,
@@ -64,9 +68,12 @@ impl Default for DatsEscapeConfig {
             size: None,
             round_seconds: 1200,
             spawn_count: 32,
+            cluster_spawns: false,
             coin_density: 0.006,
             cheese_density: 0.006,
             equipment_density: 0.002,
+            bag_density: 0.002,
+            extra_connection_density: 0.02,
             // Calibrated against walked-cell and visible-ball samples; see DR-007.
             pit_density: 0.014,
             teleport_density: 0.007,
@@ -180,6 +187,8 @@ struct Player {
     expedition_lost: u64,
     respawn_at: Option<u64>,
     generation: u64,
+    home_spawn: Option<usize>,
+    current_spawn: Option<usize>,
     last_moves: Vec<Value>,
     trap_events: Vec<Value>,
     logs: VecDeque<Value>,
@@ -199,6 +208,7 @@ struct Map {
     size: i32,
     floor: Vec<bool>,
     spawn_at: Vec<Option<usize>>,
+    spawn_protected: Vec<bool>,
     spawns: Vec<Vec<Cell>>,
     exits: BTreeSet<Cell>,
     loot: BTreeMap<Cell, Loot>,
@@ -297,6 +307,7 @@ impl Default for DatsEscapeWorld {
                 size: 0,
                 floor: vec![],
                 spawn_at: vec![],
+                spawn_protected: vec![],
                 spawns: vec![],
                 exits: BTreeSet::new(),
                 loot: BTreeMap::new(),
@@ -370,16 +381,18 @@ impl WorldModule for DatsEscapeWorld {
             || config.round_seconds == 0
             || config.round_seconds > 86_400
             || config.spawn_count == 0
-            || config.spawn_count > 128
+            || config.spawn_count > 900
         {
             return Err(WorldError::InvalidConfig(
-                "size must be 25..1200, ticks/duration/spawns positive, at most 128 spawns".into(),
+                "size must be 25..1200, ticks/duration/spawns positive, at most 900 spawns".into(),
             ));
         }
         for p in [
             config.coin_density,
             config.cheese_density,
             config.equipment_density,
+            config.bag_density,
+            config.extra_connection_density,
             config.pit_density,
             config.teleport_density,
             config.ball_density,

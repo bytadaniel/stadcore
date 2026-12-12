@@ -106,8 +106,8 @@ def analyze(paths):
             center = [sx / 2, sy / 2]
             for p in visited:
                 r = math.hypot(p[0] - center[0], p[1] - center[1]) / (min(sx, sy) / 2)
-                band = min(4, int(r * 5))
-                b = bands[f"{band / 5:.1f}-{(band + 1) / 5:.1f}R"]
+                band = min(99, int(r * 100))
+                b = bands[f"{band / 100:.2f}-{(band + 1) / 100:.2f}R"]
                 b["walked_cells"] += 1
                 b["pits"] += p in w["pit"]
                 b["teleports"] += p in w["teleport"]

@@ -15,6 +15,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
+const TICK_LOG_INTERVAL: u64 = 30;
 const TOURNAMENT_POINTS: [u64; 50] = [
     150, 114, 89, 69, 58, 50, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32, 31, 30, 29, 28,
     27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2,
@@ -29,6 +30,7 @@ struct Config {
     bots: Vec<(PathBuf, usize)>,
     epochs: usize,
     workers: Option<usize>,
+    cluster_spawns: bool,
     seed: String,
     report: Option<PathBuf>,
     compile_journal: Option<PathBuf>,
@@ -140,7 +142,7 @@ impl Drop for TickJournal {
 
 fn usage() -> &'static str {
     "Usage: arena-simulator [--world stadescape] [--bot PATH=COUNT ...] [--image IMAGE_ID=COUNT ...] \\
-     [--epochs N] [--workers N] [--seed S] [--report FILE.md] [--python python3]\n       arena-simulator --compile-journal FILE.ticks.jsonl.gz [--replay-dir DIR]"
+     [--epochs N] [--workers N] [--cluster-spawns] [--seed S] [--report FILE.md] [--python python3]\n       arena-simulator --compile-journal FILE.ticks.jsonl.gz [--replay-dir DIR]"
 }
 
 fn parse_args() -> Result<Config, String> {
@@ -155,6 +157,7 @@ fn parse_args() -> Result<Config, String> {
         bots: Vec::new(),
         epochs: 1,
         workers: None,
+        cluster_spawns: false,
         seed: "arena-sim".into(),
         report: None,
         compile_journal: None,
@@ -207,6 +210,7 @@ fn parse_args() -> Result<Config, String> {
                 }
                 cfg.workers = Some(count);
             }
+            "--cluster-spawns" => cfg.cluster_spawns = true,
             "--seed" => cfg.seed = args.next().ok_or("missing --seed value")?,
             "--report" => {
                 cfg.report = Some(PathBuf::from(args.next().ok_or("missing --report value")?))
@@ -234,6 +238,9 @@ fn parse_args() -> Result<Config, String> {
     }
     if cfg.compile_journal.is_some() && (!cfg.bots.is_empty() || !cfg.images.is_empty()) {
         return Err("--compile-journal cannot be combined with --bot/--image".into());
+    }
+    if cfg.compile_journal.is_some() && cfg.cluster_spawns {
+        return Err("--cluster-spawns cannot be combined with --compile-journal".into());
     }
     if cfg.replay_dir.is_some() && cfg.compile_journal.is_none() {
         return Err("--replay-dir requires --compile-journal".into());
@@ -479,8 +486,12 @@ fn run_epoch(
     };
     let registry = WorldRegistry::with_builtin_worlds();
     let mut world = registry.create(&cfg.world).map_err(|e| e.to_string())?;
-    let spawn_count = contestants.len().max(32);
-    world.init_json(Some(json!({"size":900,"round_ticks":900,"round_seconds":1200,"spawn_count":spawn_count})), &seed).map_err(|e| e.to_string())?;
+    let spawn_count = if cfg.cluster_spawns {
+        contestants.len()
+    } else {
+        contestants.len().max(32)
+    };
+    world.init_json(Some(json!({"size":900,"round_ticks":900,"round_seconds":1200,"spawn_count":spawn_count,"cluster_spawns":cfg.cluster_spawns})), &seed).map_err(|e| e.to_string())?;
     for c in contestants {
         world.on_player_join(&c.id).map_err(|e| e.to_string())?;
     }
@@ -491,7 +502,7 @@ fn run_epoch(
         "epoch": number,
         "seed": seed,
         "tick_ms": ms_per_tick(900, 1_200_000),
-        "config": {"size":900,"round_ticks":900,"round_seconds":1200,"spawn_count":spawn_count},
+        "config": {"size":900,"round_ticks":900,"round_seconds":1200,"spawn_count":spawn_count,"cluster_spawns":cfg.cluster_spawns},
         "players": contestants.iter().map(|c| json!({"id":c.id,"label":c.label,"image":c.image_label})).collect::<Vec<_>>(),
     }))?;
     let initial_checkpoint = world.checkpoint_json().map_err(|e| e.to_string())?;
@@ -608,11 +619,13 @@ fn run_epoch(
         }))?;
         let journal_ms = journal_started.elapsed().as_secs_f64() * 1000.0;
         let total_ms = tick_started.elapsed().as_secs_f64() * 1000.0;
-        eprintln!(
-            "[epoch {number:02}/{:02} tick {tick:03}/900] state={state_ms:.1}ms planner_wait={planner_wall_ms:.1}ms planner_sum={planner_sum_ms:.1}ms planner_max={planner_max_ms:.1}ms world={world_ms:.1}ms journal={journal_ms:.1}ms total={total_ms:.1}ms commands={command_count} responses={}",
-            cfg.epochs,
-            bot_requests.len()
-        );
+        if tick.is_multiple_of(TICK_LOG_INTERVAL) {
+            eprintln!(
+                "[epoch {number:02}/{:02} tick {tick:03}/900] state={state_ms:.1}ms planner_wait={planner_wall_ms:.1}ms planner_sum={planner_sum_ms:.1}ms planner_max={planner_max_ms:.1}ms world={world_ms:.1}ms journal={journal_ms:.1}ms total={total_ms:.1}ms commands={command_count} responses={}",
+                cfg.epochs,
+                bot_requests.len()
+            );
+        }
     }
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     let summary = world.summary_json().map_err(|e| e.to_string())?;
@@ -927,12 +940,18 @@ fn md_row(r: &Row) -> String {
 }
 
 fn report(cfg: &Config, epochs: &[Epoch], contestants: &[Contestant]) -> String {
+    let spawn_layout = if cfg.cluster_spawns {
+        "сгруппированные"
+    } else {
+        "распределённые"
+    };
     let mut out = format!(
-        "# Arena Simulator: {}\n\nSeed: `{}` · эпох: {} · ходов: 900 · игроков в лобби: {}\n\n",
+        "# Arena Simulator: {}\n\nSeed: `{}` · эпох: {} · ходов: 900 · игроков в лобби: {} · спавны: {}\n\n",
         cfg.world,
         cfg.seed,
         epochs.len(),
-        contestants.len()
+        contestants.len(),
+        spawn_layout
     );
     for e in epochs {
         out += &format!("## Эпоха {} — seed `{}`\n\nСкорость: {:.1} ходов/с\n\n| Место | Команда / инстанс | Счёт | Уничтожено | Потеряно мышей | Пройдено | Монеты | Эвакуировано | Ловушки | Баллы | Отказано команд |\n|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n", e.number,e.seed,e.ticks_per_sec);
@@ -1058,11 +1077,16 @@ fn main() {
         }
     };
     eprintln!(
-        "Старт: {} образов, {} инстансов в лобби, {} эпох, seed {}",
+        "Старт: {} образов, {} инстансов в лобби, {} эпох, seed {}, спавны {}",
         cfg.images.len().max(cfg.bots.len()).max(1),
         contestants.len(),
         cfg.epochs,
-        cfg.seed
+        cfg.seed,
+        if cfg.cluster_spawns {
+            "кластерные"
+        } else {
+            "распределённые"
+        }
     );
     let (mut workers, worker_assignments) =
         match start_workers(&contestants, &cfg.python, cfg.workers) {

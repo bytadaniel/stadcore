@@ -5,11 +5,15 @@ pub(super) fn generate(config: &DatsEscapeConfig, rng: &mut Rng) -> (Map, Vec<Ba
     let size = config.width();
     let n = (size * size) as usize;
     let center = [size / 2, size / 2];
-    let radius = size as f64 / 2.0 - 2.0;
+    let half_size = size as f64 / 2.0;
+    let outer_highway_radius = half_size * 0.955;
+    let maze_radius = outer_highway_radius - 4.0;
+    let mid_highway_radius = half_size / 2.0;
     let mut map = Map {
         size,
         floor: vec![false; n],
         spawn_at: vec![None; n],
+        spawn_protected: vec![false; n],
         spawns: vec![],
         exits: BTreeSet::new(),
         loot: BTreeMap::new(),
@@ -21,7 +25,7 @@ pub(super) fn generate(config: &DatsEscapeConfig, rng: &mut Rng) -> (Map, Vec<Ba
     let node_pos =
         |i: usize| -> [i32; 2] { [2 + (i as i32 % side) * 4, 2 + (i as i32 / side) * 4] };
     let inside = |p: Cell| -> bool {
-        (p[0] as f64 - center[0] as f64).hypot(p[1] as f64 - center[1] as f64) < radius - 3.0
+        (p[0] as f64 - center[0] as f64).hypot(p[1] as f64 - center[1] as f64) < maze_radius
     };
     for (i, node) in nodes.iter_mut().enumerate() {
         *node = inside(node_pos(i));
@@ -67,7 +71,8 @@ pub(super) fn generate(config: &DatsEscapeConfig, rng: &mut Rng) -> (Map, Vec<Ba
         carve_room(&mut map, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
         stack.push(j);
     }
-    // Extra doors create alternative routes while leaving many dead ends intact.
+    // Keep most DFS branches blind; the two annular corridors provide the
+    // main alternate routes while occasional doors prevent a pure tree.
     for (i, seen) in visited.iter().enumerate() {
         if !seen {
             continue;
@@ -75,7 +80,7 @@ pub(super) fn generate(config: &DatsEscapeConfig, rng: &mut Rng) -> (Map, Vec<Ba
         let a = node_pos(i);
         for d in [[4, 0], [0, 4]] {
             let b = add(a, d);
-            if inside(b) && rng.unit() < 0.06 {
+            if inside(b) && rng.unit() < config.extra_connection_density {
                 carve_room(&mut map, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
             }
         }
@@ -83,7 +88,7 @@ pub(super) fn generate(config: &DatsEscapeConfig, rng: &mut Rng) -> (Map, Vec<Ba
     for y in 1..size - 1 {
         for x in 1..size - 1 {
             let r = (x as f64 - center[0] as f64).hypot(y as f64 - center[1] as f64);
-            if (r - (radius - 9.0)).abs() <= 1.5 || (r - radius / 2.0).abs() <= 1.5 {
+            if (r - outer_highway_radius).abs() <= 1.5 || (r - mid_highway_radius).abs() <= 1.0 {
                 map.carve([x, y]);
             }
         }
@@ -97,16 +102,17 @@ pub(super) fn generate(config: &DatsEscapeConfig, rng: &mut Rng) -> (Map, Vec<Ba
     }
     // Connect the central exit to its nearest room.
     corridor(&mut map, center, node_pos(start));
-    let count = config
-        .spawn_count
-        .min(((size as f64 / 8.0) as usize).max(4));
-    for i in 0..count {
-        let angle = std::f64::consts::TAU * i as f64 / count as f64;
-        let r = radius - 5.0;
-        let p = [
-            center[0] + (r * angle.cos()).round() as i32,
-            center[1] + (r * angle.sin()).round() as i32,
-        ];
+    let spawn_positions = spawn_positions(
+        size,
+        center,
+        outer_highway_radius,
+        config.spawn_count,
+        config.cluster_spawns,
+    );
+    for p in spawn_positions {
+        // Real-game samples place squad centers at 95.9–97.6% of the
+        // arena half-width (median 96.9%), near the outer ring. Keep the
+        // 3x3 spawn footprint inside the generated floor.
         let anchor = (0..nodes.len())
             .filter(|&j| visited[j])
             .min_by_key(|&j| distance(p, node_pos(j)))
@@ -114,6 +120,8 @@ pub(super) fn generate(config: &DatsEscapeConfig, rng: &mut Rng) -> (Map, Vec<Ba
             .unwrap();
         corridor(&mut map, p, anchor);
         let mut cells = Vec::new();
+        // The spawn chamber is 5x5; the squad starts on its compact inner 3x3
+        // pad, matching the observed initial mouse formation.
         for dy in -2..=2 {
             for dx in -2..=2 {
                 let q = add(p, [dx, dy]);
@@ -122,7 +130,9 @@ pub(super) fn generate(config: &DatsEscapeConfig, rng: &mut Rng) -> (Map, Vec<Ba
                     let j = map.index(q).unwrap();
                     if map.spawn_at[j].is_none() {
                         map.spawn_at[j] = Some(map.spawns.len());
-                        cells.push(q);
+                        if dx.abs() <= 1 && dy.abs() <= 1 {
+                            cells.push(q);
+                        }
                     }
                 }
             }
@@ -181,12 +191,18 @@ pub(super) fn generate(config: &DatsEscapeConfig, rng: &mut Rng) -> (Map, Vec<Ba
             }
         }
     }
+    map.spawn_protected = spawn_dist.iter().map(|d| *d <= 19).collect();
     let mut balls = Vec::new();
+    let mut ball_lanes = vec![false; n];
     for y in 1..size - 1 {
         for x in 1..size - 1 {
             let p = [x, y];
             let j = map.index(p).unwrap();
             if !map.floor[j] || map.spawn_at[j].is_some() || map.exits.contains(&p) {
+                continue;
+            }
+            // Keep the first 19 cells from every spawn clear of random content.
+            if map.spawn_protected[j] {
                 continue;
             }
             let mut loot = Loot::default();
@@ -202,14 +218,36 @@ pub(super) fn generate(config: &DatsEscapeConfig, rng: &mut Rng) -> (Map, Vec<Ba
                     2 => loot.armor = 1,
                     _ => loot.cap = 1,
                 }
+            } else if v < config.coin_density
+                + config.cheese_density
+                + config.equipment_density
+                + config.bag_density
+            {
+                loot.coins = 1 + rng.range(3) as u32;
+                loot.cheese = 1;
+                if rng.range(4) == 0 {
+                    match rng.range(4) {
+                        0 => loot.boots = 1,
+                        1 => loot.belt = 1,
+                        2 => loot.armor = 1,
+                        _ => loot.cap = 1,
+                    }
+                }
             }
             if !loot.empty() {
                 map.loot.insert(p, loot);
             }
-            if spawn_dist[j] <= 19 {
+            // The outer annular highway stays open for fast travel. Real logs
+            // show no stationary trap or ball spawns on this ring, while loot
+            // remains present there.
+            let r = (x as f64 - center[0] as f64).hypot(y as f64 - center[1] as f64);
+            if (r - outer_highway_radius).abs() <= 1.5 {
                 continue;
             }
             let t = rng.unit();
+            if ball_lanes[j] {
+                continue;
+            }
             if t < config.pit_density {
                 map.traps.insert(p, Trap::Pit);
             } else if t < config.pit_density + config.teleport_density {
@@ -217,16 +255,119 @@ pub(super) fn generate(config: &DatsEscapeConfig, rng: &mut Rng) -> (Map, Vec<Ba
             } else if t < config.pit_density + config.teleport_density + config.ball_density {
                 let valid: Vec<_> = DIRS.into_iter().filter(|d| map.open(add(p, *d))).collect();
                 if !valid.is_empty() {
-                    balls.push(Ball {
-                        position: p,
-                        direction: valid[rng.range(valid.len())],
-                    });
+                    let mut directions = valid;
+                    while !directions.is_empty() {
+                        let k = rng.range(directions.len());
+                        let direction = directions.swap_remove(k);
+                        let lane = ball_lane(&map, p, direction);
+                        if lane.iter().all(|q| {
+                            let index = map.index(*q).unwrap();
+                            !ball_lanes[index]
+                                && !map.spawn_protected[index]
+                                && !map.traps.contains_key(q)
+                        }) {
+                            for q in lane {
+                                ball_lanes[map.index(q).unwrap()] = true;
+                            }
+                            balls.push(Ball {
+                                position: p,
+                                direction,
+                            });
+                            break;
+                        }
+                    }
                 }
             }
         }
     }
     (map, balls)
 }
+
+fn spawn_positions(
+    size: i32,
+    center: Cell,
+    highway_radius: f64,
+    requested: usize,
+    clustered: bool,
+) -> Vec<Cell> {
+    // Keep five-by-five chambers apart while packing additional teams into
+    // concentric lanes near the outer highway. Twelve cells leave a useful gap.
+    const MIN_CENTER_SPACING: f64 = 12.0;
+    if size < 300 {
+        let half = size as f64 / 2.0;
+        let radius = (highway_radius + 4.0).min(half - 4.0).max(half * 0.65);
+        return (0..requested)
+            .map(|i| {
+                let angle = if clustered && requested <= 128 {
+                    std::f64::consts::FRAC_PI_2
+                        + (i as f64 - (requested.saturating_sub(1) as f64 / 2.0))
+                            * (8.0 / radius).min(std::f64::consts::TAU / requested as f64)
+                } else {
+                    std::f64::consts::TAU * i as f64 / requested as f64
+                };
+                [
+                    center[0] + (radius * angle.cos()).round() as i32,
+                    center[1] + (radius * angle.sin()).round() as i32,
+                ]
+            })
+            .collect();
+    }
+    let max_radius = size as f64 / 2.0 - 8.0;
+    let mut positions = Vec::with_capacity(requested);
+    let mut lane = 0usize;
+    while positions.len() < requested {
+        let radius = highway_radius + 12.0 - lane as f64 * MIN_CENTER_SPACING;
+        if radius < (highway_radius - 96.0).max(32.0) {
+            break;
+        }
+        lane += 1;
+        if radius > max_radius || radius <= 0.0 {
+            continue;
+        }
+        let circumference = std::f64::consts::TAU * radius;
+        let mut capacity = (circumference / MIN_CENTER_SPACING).floor() as usize;
+        let arc = if clustered && requested <= 128 {
+            std::f64::consts::FRAC_PI_2 * radius
+        } else {
+            circumference
+        };
+        if clustered && requested <= 128 {
+            capacity = (arc / MIN_CENTER_SPACING).floor() as usize;
+        }
+        let take = (requested - positions.len()).min(capacity.max(1));
+        let phase = if lane.is_multiple_of(2) { 0.0 } else { 0.5 };
+        for i in 0..take {
+            let angle = if clustered && requested <= 128 {
+                std::f64::consts::FRAC_PI_2 - std::f64::consts::FRAC_PI_4
+                    + std::f64::consts::FRAC_PI_2 * (i as f64 + phase) / take as f64
+            } else {
+                std::f64::consts::TAU * (i as f64 + phase) / take as f64
+            };
+            positions.push([
+                center[0] + (radius * angle.cos()).round() as i32,
+                center[1] + (radius * angle.sin()).round() as i32,
+            ]);
+        }
+    }
+    positions
+}
+
+fn ball_lane(map: &Map, position: Cell, direction: Cell) -> Vec<Cell> {
+    let mut lane = vec![position];
+    for sign in [-1, 1] {
+        let step = [direction[0] * sign, direction[1] * sign];
+        let mut p = position;
+        loop {
+            p = add(p, step);
+            if !map.open(p) || map.spawn(p).is_some() {
+                break;
+            }
+            lane.push(p);
+        }
+    }
+    lane
+}
+
 fn corridor(map: &mut Map, from: Cell, to: Cell) {
     let mut p = from;
     loop {

@@ -28,6 +28,7 @@ fn fixture() -> DatsEscapeWorld {
         size: 41,
         floor,
         spawn_at: vec![None; 41 * 41],
+        spawn_protected: vec![false; 41 * 41],
         spawns: vec![],
         exits: BTreeSet::from([[20, 20]]),
         loot: BTreeMap::new(),
@@ -134,8 +135,87 @@ fn generation_is_connected_deterministic_and_has_distinct_spawns() {
         }
         assert!(a.map.traps.keys().all(|p| !protected.contains_key(p)));
         assert!(a.balls.iter().all(|b| !protected.contains_key(&b.position)));
+        assert!(a.map.loot.keys().all(|p| !protected.contains_key(p)));
     }
 }
+
+#[test]
+fn periodic_refill_never_places_loot_in_spawn_protection() {
+    let mut w = fixture();
+    w.map = Arc::new(Map {
+        size: 2,
+        floor: vec![true; 4],
+        spawn_at: vec![None; 4],
+        spawn_protected: vec![true, false, false, false],
+        spawns: vec![],
+        exits: BTreeSet::new(),
+        loot: BTreeMap::new(),
+        traps: BTreeMap::new(),
+    });
+    w.config.refill_every = 1;
+    for _ in 0..100 {
+        step(&mut w, json!({}));
+    }
+    assert!(w.loot_changes.keys().any(|p| *p != [0, 0]));
+    assert!(w.loot_at([0, 0]).is_none());
+    assert!(w.loot_changes.keys().all(|p| *p != [0, 0]));
+}
+
+#[test]
+fn maze_keeps_dead_end_branches_near_center_and_on_both_sides_of_mid_ring() {
+    let mut w = DatsEscapeWorld::default();
+    w.init(
+        DatsEscapeConfig {
+            extra_connection_density: 0.02,
+            ..Default::default()
+        },
+        "dead-end-profile",
+    )
+    .unwrap();
+    let size = w.map.size;
+    let side = (size - 4) / 4;
+    let center = [size / 2, size / 2];
+    let radius = size as f64 / 2.0;
+    let node_position =
+        |i: usize| -> Cell { [2 + (i as i32 % side) * 4, 2 + (i as i32 / side) * 4] };
+    let inside = |p: Cell| {
+        (f64::from(p[0] - center[0])).hypot(f64::from(p[1] - center[1])) < size as f64 / 2.0 - 5.0
+    };
+    let mut near_center_leaves = 0;
+    let mut mid_radius_leaves = 0;
+    for i in 0..(side * side) as usize {
+        let p = node_position(i);
+        if !inside(p) || !w.map.open(p) {
+            continue;
+        }
+        let r = f64::from(p[0] - center[0]).hypot(f64::from(p[1] - center[1]));
+        let degree = DIRS
+            .iter()
+            .filter(|d| {
+                let neighbor = add(p, [d[0] * 4, d[1] * 4]);
+                inside(neighbor) && w.map.open(add(p, [d[0] * 2, d[1] * 2]))
+            })
+            .count();
+        if degree == 1 && (4.0..24.0).contains(&r) {
+            near_center_leaves += 1;
+        }
+        if degree == 1
+            && ((radius * 0.35..radius * 0.45).contains(&r)
+                || (radius * 0.55..radius * 0.65).contains(&r))
+        {
+            mid_radius_leaves += 1;
+        }
+    }
+    assert!(
+        near_center_leaves >= 5,
+        "too few dead-end branches near the exit: {near_center_leaves}"
+    );
+    assert!(
+        mid_radius_leaves > 100,
+        "too few dead-end branches around the middle: {mid_radius_leaves}"
+    );
+}
+
 #[test]
 fn interior_hazard_density_matches_observed_profile_across_seeds() {
     // Measure a large interior sample, outside spawn protection, against the
@@ -330,10 +410,21 @@ fn stationary_trap_reactivates_at_n_plus_6_and_cap_absorbs() {
     assert_eq!(w.mice["m"].hp, 50);
 }
 #[test]
-fn teleport_stops_path_preserves_cap_and_lands_within_radius() {
+fn teleport_stops_path_preserves_cap_and_avoids_occupied_and_spawn_cells() {
     let mut w = fixture();
     mouse(&mut w, "m", "p", [5, 5], "right");
+    mouse(&mut w, "occupied", "q", [9, 5], "left");
     w.mice.get_mut("m").unwrap().loot.cap = 1;
+    {
+        let map = Arc::make_mut(&mut w.map);
+        map.floor.fill(false);
+        for x in 5..=9 {
+            let i = map.index([x, 5]).unwrap();
+            map.floor[i] = true;
+        }
+        let i = map.index([8, 5]).unwrap();
+        map.spawn_at[i] = Some(0);
+    }
     Arc::make_mut(&mut w.map)
         .traps
         .insert([6, 5], Trap::Teleport);
@@ -343,6 +434,9 @@ fn teleport_stops_path_preserves_cap_and_lands_within_radius() {
     );
     let p = w.mice["m"].position;
     assert!((p[0] - 6).pow(2) + (p[1] - 5).pow(2) <= 100);
+    assert_eq!(p, [7, 5]);
+    assert_ne!(p, w.mice["occupied"].position);
+    assert!(w.map.spawn(p).is_none());
     assert_eq!(w.mice["m"].loot.cap, 1);
     assert_eq!(w.players["p"].last_moves[0]["reason"], "teleport");
     assert_eq!(w.players["p"].last_moves[0]["steps"], 1);
@@ -412,6 +506,40 @@ fn evacuation_requires_ending_on_exit_and_recall_never_drops_loot() {
     assert!(w.mice.is_empty());
     assert!(w.loot_at([5, 5]).is_none());
     assert_eq!(w.players["p"].points, 104);
+}
+
+#[test]
+fn ball_damage_is_applied_before_evacuation_on_the_same_tick() {
+    let mut w = fixture();
+    mouse(&mut w, "m", "p", [19, 19], "right");
+    w.mice.get_mut("m").unwrap().hp = 50;
+    w.balls.push(Ball {
+        position: [14, 20],
+        direction: [1, 0],
+    });
+    step(
+        &mut w,
+        json!({"p":{"mice":[{"id":"m","path":[[20,19],[20,20]]}]}}),
+    );
+    assert!(!w.mice.contains_key("m"));
+    assert_eq!(w.players["p"].mice_evacuated, 0);
+    assert_eq!(w.players["p"].points, 0);
+    assert_eq!(w.players["p"].losses, 1);
+
+    let mut w = fixture();
+    mouse(&mut w, "m", "p", [19, 19], "right");
+    w.balls.push(Ball {
+        position: [14, 20],
+        direction: [1, 0],
+    });
+    step(
+        &mut w,
+        json!({"p":{"mice":[{"id":"m","path":[[20,19],[20,20]]}]}}),
+    );
+    assert!(!w.mice.contains_key("m"));
+    assert_eq!(w.players["p"].mice_evacuated, 1);
+    assert_eq!(w.players["p"].points, 1);
+    assert_eq!(w.players["p"].losses, 0);
 }
 #[test]
 fn spawn_damage_exit_immunity_and_forbidden_entry() {
@@ -733,6 +861,52 @@ fn turn_happens_before_strikes_and_normal_movement_cannot_dodge_a_dash() {
     );
     assert_eq!(w.mice["e"].hp, 50);
     assert_eq!(w.mice["e"].position, [6, 6]);
+}
+
+#[test]
+fn dash_damage_uses_attacker_relative_to_enemy_facing() {
+    for (facing, expected) in [("left", 20), ("up", 30), ("right", 50)] {
+        let mut w = fixture();
+        mouse(&mut w, "a", "p", [5, 5], "right");
+        mouse(&mut w, "e", "q", [6, 5], facing);
+        step(
+            &mut w,
+            json!({"p":{"mice":[{"id":"a","target":"e","path":[[6,5]]}]}}),
+        );
+        assert_eq!(w.mice["e"].hp, 100 - expected, "enemy facing {facing}");
+    }
+
+    let mut w = fixture();
+    mouse(&mut w, "a", "p", [5, 5], "right");
+    mouse(&mut w, "e", "q", [6, 5], "right");
+    w.mice.get_mut("e").unwrap().hp = 50;
+    step(
+        &mut w,
+        json!({"p":{"mice":[{"id":"a","target":"e","path":[[6,5]]}]}}),
+    );
+    assert_eq!(w.players["p"].kills, 1);
+    assert_eq!(w.players["p"].points, 1);
+}
+
+#[test]
+fn lethal_mutual_dashes_resolve_simultaneously_and_credit_both_kills() {
+    let mut w = fixture();
+    mouse(&mut w, "a", "p", [5, 5], "right");
+    mouse(&mut w, "b", "q", [6, 5], "left");
+    w.mice.get_mut("a").unwrap().hp = 20;
+    w.mice.get_mut("b").unwrap().hp = 20;
+    step(
+        &mut w,
+        json!({
+            "p":{"mice":[{"id":"a","target":"b","path":[[6,5]]}]},
+            "q":{"mice":[{"id":"b","target":"a","path":[[5,5]]}]}
+        }),
+    );
+    assert!(w.mice.is_empty());
+    assert_eq!(w.players["p"].kills, 1);
+    assert_eq!(w.players["q"].kills, 1);
+    assert_eq!(w.players["p"].losses, 1);
+    assert_eq!(w.players["q"].losses, 1);
 }
 
 #[test]
