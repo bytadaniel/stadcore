@@ -38,14 +38,14 @@
 ---
 
 ## Шаг 4. Реализовать бота (`bots/datsescape/`)
-Каркас уже готов в [`bots/datsescape/bot.py`](bots/datsescape/bot.py) и [`bots/datsescape/planner.py`](bots/datsescape/planner.py):
+Корневой [`bot.py`](bots/datsescape/bot.py) — исполняемый entrypoint и переключатель `CHECKPOINT`. Код стратегии, planner и тесты лежат вместе в `bots/datsescape/bytadaniel_cp_N/`:
 1. Проверить в [`bot.py`](bots/datsescape/bot.py):
    - `KeepAliveClient` (`http.client.HTTPSConnection`, `timeout=2.0s`) — не тратить время на новый TLS handshake в каждом тике.
    - `RateLimiter` — автоподстройка под `x-ratelimit-limit`, скользящее окно `1.02s`.
    - Упреждающий конвейер тиков: отправка заранее просчитанного хода в самом начале тика + уточнение при смене обстановки и запасе `tickRemainMs`.
    - `RoundManager` — автодетект конца/старта нового раунда и ротация выходного файла с префиксом `r<N>_<ts>_...`.
    - Потоковая запись в `--output` с сохранением `bot_paths` для визуализатора (не отправлять `bot_paths` на сервер!).
-2. Реализовать [`planner.py`](bots/datsescape/planner.py):
+2. Реализовать planner выбранной версии, например [`bytadaniel_cp_1/planner.py`](bots/datsescape/bytadaniel_cp_1/planner.py):
    - Построить скрипт анализа по образцу [`scripts/analyze_snake3d_sample.py`](scripts/analyze_snake3d_sample.py) после первого записанного раунда и проверить реальное распределение очков и ресурсов.
    - Алгоритм планирования:
      - жёсткий бюджет времени на тик (например `< 50 ms`),
@@ -53,7 +53,7 @@
      - многошаговый lookahead по цепочкам целей (`avg_points_per_step`) + привлекательность секторов,
      - оценка гонки с соперниками с учётом их вектора движения,
      - координация своих юнитов (очередь приоритетов по ценности/длине, уступка ближайшему, защита коридора маршрута).
-3. Покрыть логику юнит-тестами (`bots/datsescape/test_bot.py`) и прогнать бенчмарк скорости на реальном сэмпле.
+3. Покрыть логику юнит-тестами рядом с checkpoint (`bots/datsescape/bytadaniel_cp_N/test_bot.py`) и прогнать бенчмарк скорости на реальном сэмпле.
 
 ---
 

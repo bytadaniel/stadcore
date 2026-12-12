@@ -20,3 +20,4 @@
 - [`FE-014`](FE-014-headless-fast-simulation.md) — Быстрая безголовая симуляция (`headless_sim`) и бенчмарк ботов.
 - [`FE-015`](FE-015-bot-control-console.md) — Web-консоль управления ботами (`bot-console`) в паре с ботами.
 - [`FE-016`](FE-016-datsescape-compatible-local-server.md) — Совместимый локальный сервер DatsEscape: карта 900×900, генерация, фазы хода и API.
+- [`FE-017`](FE-017-arena-simulator.md) — Турнирный симулятор образов ботов, повторяемые эпохи и сводный отчёт.

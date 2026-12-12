@@ -6,6 +6,10 @@ default-run = "arena-server"
 authors = ["DatsEscape Team"]
 description = "Абстрактный сервер арены на Rust с подключаемыми механиками миров"
 
+[[bin]]
+name = "arena-simulator"
+path = "src/bin/arena_simulator.rs"
+
 [dependencies]
 tokio = { version = "1.43", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }

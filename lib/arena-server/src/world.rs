@@ -67,6 +67,12 @@ pub trait WorldModule: Send + Sync {
     /// Формирование полного снимка состояния (для конкретного игрока или observer'а).
     fn snapshot(&self, viewer: Option<&str>) -> Self::StateSnapshot;
 
+    /// Compact opaque checkpoint for deterministic replay journals.
+    /// Worlds may override this to avoid building a client/observer snapshot.
+    fn checkpoint_json(&self) -> Result<Value, WorldError> {
+        Ok(serde_json::to_value(self.snapshot(None))?)
+    }
+
     /// Возвращает `true`, если мир сам завершил раунд по внутренним правилам.
     fn is_round_finished(&self) -> bool;
 
@@ -117,6 +123,8 @@ pub trait DynWorld: Send + Sync {
     ) -> Result<(), WorldError>;
 
     fn snapshot_json(&self, viewer: Option<&str>) -> Result<Value, WorldError>;
+
+    fn checkpoint_json(&self) -> Result<Value, WorldError>;
 
     fn is_round_finished(&self) -> bool;
 
@@ -180,6 +188,10 @@ impl<T: WorldModule> DynWorld for T {
 
     fn snapshot_json(&self, viewer: Option<&str>) -> Result<Value, WorldError> {
         Ok(serde_json::to_value(self.snapshot(viewer))?)
+    }
+
+    fn checkpoint_json(&self) -> Result<Value, WorldError> {
+        WorldModule::checkpoint_json(self)
     }
 
     fn is_round_finished(&self) -> bool {

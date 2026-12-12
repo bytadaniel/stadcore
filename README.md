@@ -41,6 +41,11 @@ bash scripts/run_stadescape_bot.sh
 на хосте — `http://127.0.0.1:8081`. При необходимости разрешить доступ
 контейнеров к нативному серверу задай `STADESCAPE_BIND=0.0.0.0:8081`.
 Ядро консоли не создаёт этот мир и не подменяет его slug.
+Текущий алгоритм хранится в `console/bots/datsescape/bytadaniel_cp_1/`
+(entrypoint, planner и тесты). Чтобы выбрать другой checkpoint, поменяй
+`CHECKPOINT` в корневом `console/bots/datsescape/bot.py`; headless-симулятор
+загрузит planner из того же каталога. В корне каталога бота находится только
+исполняемый `bot.py`.
 У Image визуализатора укажи Entrypoint
 `console/visualizers/datsescape/visualizer.py` и Extra Arguments
 `--logs-dir logs/stadescape`. Для dashboard и scheduler также нужен явный
@@ -170,3 +175,22 @@ cargo test --manifest-path lib/arena-visualizer/Cargo.toml
 
 - [`AGENTS.md`](AGENTS.md) — правила работы и SDD-процесс.
 - [`docs/README.md`](docs/README.md) — индекс `ADR`, `DR-*` и `FE-*`.
+
+## Сравнение образов ботов
+
+```bash
+cargo run --manifest-path lib/arena-server/Cargo.toml --bin arena-simulator -- \
+  --world stadescape --bot console/bots/datsescape=10 \
+  --epochs 10 --seed eval-01
+```
+
+`--bot` принимает путь к каталогу бота (или к `bot.py`) и число копий. Для
+нескольких реализаций повторите параметр с путём к каждому каталогу. Также
+поддерживается `--image ID=COUNT` для запуска профилей из базы консоли. Число после `=` —
+количество инстансов в каждом лобби. Итоги и распределение по образам
+сохраняются в Markdown-отчёт под `reports/`; для каждого игрока каждой эпохи
+пишется отдельный replay JSONL из общего сжатого архива серверных тиков в
+`samples/recordings/arena-simulator/`. Там же сохраняется архив лучшей эпохи.
+В терминал пишутся длительности этапов для каждого игрового тика.
+Планировщики работают в ограниченном пуле; для настройки параллелизма можно
+добавить `--workers 16`.

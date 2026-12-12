@@ -9,7 +9,7 @@ use crate::world::{PlayerId, WorldError, WorldModule};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub type Cell = [i32; 2];
 const SQUAD_SIZE: usize = 5;
@@ -166,12 +166,17 @@ impl Mouse {
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 struct Player {
     team_id: String,
     points: u64,
     kills: u64,
     losses: u64,
     distance: u64,
+    coins_delivered: u64,
+    mice_evacuated: u64,
+    trap_count: u64,
+    rejected_commands: u64,
     expedition_lost: u64,
     respawn_at: Option<u64>,
     generation: u64,
@@ -279,6 +284,7 @@ pub struct DatsEscapeWorld {
     loot_changes: BTreeMap<Cell, Option<Loot>>,
     trap_ready: BTreeMap<Cell, u64>,
     terrain_changes: BTreeMap<Cell, bool>,
+    visibility_scratch: Arc<Mutex<visibility::VisibilityScratch>>,
 }
 impl Default for DatsEscapeWorld {
     fn default() -> Self {
@@ -302,6 +308,7 @@ impl Default for DatsEscapeWorld {
             loot_changes: BTreeMap::new(),
             trap_ready: BTreeMap::new(),
             terrain_changes: BTreeMap::new(),
+            visibility_scratch: Arc::new(Mutex::new(visibility::VisibilityScratch::default())),
         }
     }
 }
@@ -431,6 +438,9 @@ impl WorldModule for DatsEscapeWorld {
     fn snapshot(&self, viewer: Option<&str>) -> Value {
         self.api_snapshot(viewer)
     }
+    fn checkpoint_json(&self) -> Result<Value, WorldError> {
+        Ok(json!({"_checkpoint": self.checkpoint()}))
+    }
     fn is_round_finished(&self) -> bool {
         self.turn >= self.config.ticks()
     }
@@ -445,7 +455,18 @@ impl WorldModule for DatsEscapeWorld {
             .iter()
             .map(|(id, p)| (id.clone(), p.kills))
             .collect();
-        let players:Vec<_>=self.players.values().map(|p|json!({"player":p.team_id,"score":p.points,"kills":p.kills,"losses":p.losses,"distance":p.distance})).collect();
+        let players: Vec<_> = self
+            .players
+            .iter()
+            .map(|(id, p)| {
+                json!({
+                    "id": id, "player": p.team_id, "score": p.points, "kills": p.kills,
+                    "losses": p.losses, "distance": p.distance,
+                    "coins": p.coins_delivered, "evacuated": p.mice_evacuated,
+                    "traps": p.trap_count, "rejected_commands": p.rejected_commands
+                })
+            })
+            .collect();
         json!({"turn":self.turn,"scores":scores,"kills":kills,"players":players})
     }
     fn round_clock(&self) -> Option<(u64, u64)> {

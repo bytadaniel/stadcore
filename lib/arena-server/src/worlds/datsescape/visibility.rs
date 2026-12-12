@@ -1,13 +1,21 @@
 //! Occluded 180 degree personal vision, combined only at final positions.
 use super::*;
+use std::sync::MutexGuard;
 
-pub(super) struct Visibility {
-    mask: Vec<u16>,
+#[derive(Debug, Clone, Default)]
+pub(super) struct VisibilityScratch {
+    mask: Vec<u64>,
+    generation: u64,
+}
+
+pub(super) struct Visibility<'a> {
+    scratch: MutexGuard<'a, VisibilityScratch>,
+    generation: u64,
     ids: Vec<String>,
     visible: Vec<Cell>,
     size: i32,
 }
-impl Visibility {
+impl Visibility<'_> {
     fn index(&self, p: Cell) -> Option<usize> {
         if p[0] >= 0 && p[1] >= 0 && p[0] < self.size && p[1] < self.size {
             Some(p[1] as usize * self.size as usize + p[0] as usize)
@@ -15,22 +23,27 @@ impl Visibility {
             None
         }
     }
-    fn mark(&mut self, p: Cell, bit: u16) {
+    fn mark(&mut self, p: Cell, bit: u8) {
         if let Some(i) = self.index(p) {
-            if self.mask[i] == 0 {
+            let cell = &mut self.scratch.mask[i];
+            if *cell >> 8 != self.generation {
+                *cell = (self.generation << 8) | u64::from(bit);
                 self.visible.push(p);
+            } else {
+                *cell |= u64::from(bit);
             }
-            self.mask[i] |= bit;
         }
     }
     pub(super) fn contains(&self, p: Cell) -> bool {
-        self.index(p).is_some_and(|i| self.mask[i] != 0)
+        self.index(p)
+            .is_some_and(|i| self.scratch.mask[i] >> 8 == self.generation)
     }
     pub(super) fn sees(&self, id: &str, p: Cell) -> bool {
-        self.ids
-            .iter()
-            .position(|m| m == id)
-            .is_some_and(|n| self.index(p).is_some_and(|i| self.mask[i] & (1 << n) != 0))
+        self.ids.iter().position(|m| m == id).is_some_and(|n| {
+            self.index(p).is_some_and(|i| {
+                self.scratch.mask[i] >> 8 == self.generation && self.scratch.mask[i] & (1 << n) != 0
+            })
+        })
     }
     fn seen_by(&self, p: Cell) -> Vec<String> {
         self.ids
@@ -40,15 +53,15 @@ impl Visibility {
             .collect()
     }
 }
-struct Caster<'a> {
-    map: &'a Map,
-    occupied: &'a BTreeSet<Cell>,
+struct Caster<'m, 'v, 's> {
+    map: &'m Map,
+    occupied: &'m BTreeSet<Cell>,
     origin: Cell,
     head: Cell,
-    bit: u16,
-    view: &'a mut Visibility,
+    bit: u8,
+    view: &'v mut Visibility<'s>,
 }
-impl Caster<'_> {
+impl Caster<'_, '_, '_> {
     fn mark(&mut self, p: Cell) {
         let d = [p[0] - self.origin[0], p[1] - self.origin[1]];
         if d[0] * self.head[0] + d[1] * self.head[1] >= 0 {
@@ -100,14 +113,31 @@ impl Caster<'_> {
     }
 }
 impl DatsEscapeWorld {
-    pub(super) fn visibility(&self, viewer: Option<&str>) -> Visibility {
+    pub(super) fn visibility(&self, viewer: Option<&str>) -> Visibility<'_> {
+        let mut scratch = self
+            .visibility_scratch
+            .lock()
+            .expect("visibility scratch poisoned");
+        let cell_count = (self.map.size * self.map.size) as usize;
+        if scratch.mask.len() != cell_count {
+            scratch.mask.resize(cell_count, 0);
+            scratch.generation = 0;
+        }
+        if scratch.generation >= (u64::MAX >> 8) {
+            scratch.mask.fill(0);
+            scratch.generation = 1;
+        } else {
+            scratch.generation += 1;
+        }
+        let generation = scratch.generation;
         let own: Vec<_> = self
             .mice
             .values()
             .filter(|m| m.hp > 0 && viewer.is_none_or(|pid| m.team == pid))
             .collect();
         let mut view = Visibility {
-            mask: vec![0; (self.map.size * self.map.size) as usize],
+            scratch,
+            generation,
             ids: own.iter().map(|m| m.id.clone()).collect(),
             visible: vec![],
             size: self.map.size,
@@ -119,7 +149,7 @@ impl DatsEscapeWorld {
             .map(|m| m.position)
             .collect();
         for (i, m) in own.into_iter().enumerate() {
-            let bit = if viewer.is_none() { 1 } else { 1 << i };
+            let bit = if viewer.is_none() { 1 } else { 1u8 << i };
             let head = direction(&m.facing).unwrap_or([0, -1]);
             let mut origins = vec![m.position];
             // Look around the forward edge of a parallel side wall.

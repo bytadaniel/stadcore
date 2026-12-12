@@ -24,6 +24,7 @@ data/
 samples/recordings/
 logs/*
 !logs/.gitkeep
+reports/arena-simulator-*.md
 
 # IDE and OS
 .idea/

@@ -213,6 +213,7 @@ impl DatsEscapeWorld {
         self.trap_ready.insert(pos, self.turn + 6);
         match kind {
             Trap::Pit => {
+                self.players.get_mut(&m.team).unwrap().trap_count += 1;
                 if m.loot.cap > 0 {
                     m.loot.cap -= 1;
                 } else {
@@ -225,6 +226,7 @@ impl DatsEscapeWorld {
                 Some("trap")
             }
             Trap::Teleport => {
+                self.players.get_mut(&m.team).unwrap().trap_count += 1;
                 let mut candidates = Vec::new();
                 for dy in -10i32..=10 {
                     for dx in -10i32..=10 {
@@ -429,7 +431,10 @@ impl DatsEscapeWorld {
                         actions.insert(a.id.clone(), a.clone());
                     }
                 }
-                Err(e) => self.log(pid, e.to_string()),
+                Err(e) => {
+                    self.players.get_mut(pid).unwrap().rejected_commands += 1;
+                    self.log(pid, e.to_string());
+                }
             }
         }
         self.turn = tick;
@@ -669,6 +674,7 @@ impl DatsEscapeWorld {
                     .enumerate()
                     .find(|(_, p)| cells.contains(*p))
                 {
+                    self.players.get_mut(&m.team).unwrap().trap_count += 1;
                     let absorbed = m.loot.cap > 0;
                     if absorbed {
                         m.loot.cap -= 1;
@@ -729,7 +735,10 @@ impl DatsEscapeWorld {
             }
             if m.hp > 0 && self.map.exits.contains(&m.position) {
                 let points = 1 + 15 * m.loot.coins as u64;
-                self.players.get_mut(&m.team).unwrap().points += points;
+                let player = self.players.get_mut(&m.team).unwrap();
+                player.points += points;
+                player.coins_delivered += u64::from(m.loot.coins);
+                player.mice_evacuated += 1;
                 self.log(&m.team, format!("mouse {id} evacuated: +{points} points"));
                 remove.insert(id.clone());
             }
